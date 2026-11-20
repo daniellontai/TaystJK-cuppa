@@ -6017,14 +6017,13 @@ static void FlyingRespawnManualRelease(gentity_t *ent)
 	FlyingRespawnRelease(ent, qtrue);
 }
 
-static void FlyingRespawnInstallReplay(gentity_t *ent)
+static void FlyingRespawnInstallReplayStartSnapshot(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot)
 {
 	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 	ent->client->ps.eFlags |= EF_FLYING_RESPAWN;
 	G_FlyingRespawn_BufferLiveCmd(state, &ent->client->pers.cmd);
 	G_FlyingRespawn_FrameCmd(state, level.time, &ent->client->pers.cmd);
-	G_FlyingRespawn_RestoreMovement(ent, &state->replay.selection.snapshot,
-		level.time - state->replay.selection.snapshot.serverTime);
+	G_FlyingRespawn_RestoreMovement(ent, snapshot, level.time - snapshot->serverTime);
 }
 
 qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent)
@@ -6038,7 +6037,7 @@ qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent)
 		return qtrue;
 	}
 	if (!G_FlyingRespawn_BeginManualReplay(state, level.time, ent->client->pers.practice)) return qfalse;
-	FlyingRespawnInstallReplay(ent);
+	FlyingRespawnInstallReplayStartSnapshot(ent, &state->replay.selection.snapshot);
 	G_FlyingRespawn_ClearAutomaticCheckpoint(state);
 	G_PracticeBookmark_RestoreAtEntry(ent, state->manualSave.snapshot.serverTime - state->manualSave.start.serverTime);
 	FlyingRespawnCountdown(ent);
@@ -6074,7 +6073,7 @@ qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent)
 		return qtrue;
 	}
 	if (!G_FlyingRespawn_BeginCheckpointReplay(state, level.time, g_enableFlyingRespawn.integer != 0)) return qfalse;
-	FlyingRespawnInstallReplay(ent);
+	FlyingRespawnInstallReplayStartSnapshot(ent, &state->replay.selection.snapshot);
 	FlyingRespawnCountdown(ent);
 	return qtrue;
 }
@@ -6083,7 +6082,7 @@ qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs)
 {
 	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 	if (g_flyingRespawnTestMode.integer != 1 || !G_FlyingRespawn_BeginTestReplay(state, level.time, durationMs)) return qfalse;
-	FlyingRespawnInstallReplay(ent);
+	FlyingRespawnInstallReplayStartSnapshot(ent, &state->replay.selection.snapshot);
 	FlyingRespawnCountdown(ent);
 	return qtrue;
 }
@@ -6149,26 +6148,55 @@ static void FlyingRespawnPostMovement(gentity_t *ent)
 	SavePointPostMovement(ent);
 }
 
+static qboolean FlyingRespawnReplayMustCancel(const gentity_t *ent)
+{
+	const flyingRespawnReplay_t *replay = &ent->client->pers.flyingRespawn.replay;
+	return (replay->manualReplay && !ent->client->pers.practice) ||
+		(!replay->manualReplay && (!ent->client->pers.stats.startTime || !ent->client->sess.raceMode)) ||
+		ent->health <= 0 || ent->client->noclip ||
+		ent->client->sess.sessionTeam == TEAM_SPECTATOR;
+}
+
+static void FlyingRespawnCancelActiveReplay(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	G_FlyingRespawn_CancelReplay(state, level.time, &ent->client->pers.cmd);
+	FlyingRespawnRebaseView(ent);
+	ent->client->ps.eFlags &= ~EF_FLYING_RESPAWN;
+	if (ent->client->noclip) state->historyNoclip = qtrue;
+	SavePointSyncOccupancy(ent);
+}
+
+static void FlyingRespawnRunDueReplayCommands(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	while (G_FlyingRespawn_OverrideCmd(state, level.time, &ent->client->pers.cmd)) {
+		ClientThink_real(ent);
+	}
+}
+
+static void FlyingRespawnReleaseStaticReplay(gentity_t *ent, flyingRespawnMovement_t *actual)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	G_FlyingRespawn_ReleaseStaticDeadlines(state, level.time, actual);
+	G_FlyingRespawn_WriteMovement(&ent->client->ps, actual, 0);
+	ent->client->jetPackDebReduce = actual->jetPackDebReduce;
+	ent->client->jetPackDebRecharge = actual->jetPackDebRecharge;
+	ent->client->overheatRechargeDebReduce = actual->overheatRechargeDebReduce;
+	ent->client->ps.commandTime = level.time - 1;
+}
+
 static void FlyingRespawnThink(gentity_t *ent)
 {
 	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 	if (state->replay.active) {
 		flyingRespawnMovement_t actual;
 		qboolean staticReplay = state->replay.staticReplay;
-		if ((state->replay.manualReplay && !ent->client->pers.practice) ||
-			(!state->replay.manualReplay && (!ent->client->pers.stats.startTime || !ent->client->sess.raceMode)) ||
-			ent->health <= 0 || ent->client->noclip ||
-			ent->client->sess.sessionTeam == TEAM_SPECTATOR) {
-			G_FlyingRespawn_CancelReplay(state, level.time, &ent->client->pers.cmd);
-			FlyingRespawnRebaseView(ent);
-			ent->client->ps.eFlags &= ~EF_FLYING_RESPAWN;
-			if (ent->client->noclip) state->historyNoclip = qtrue;
-			SavePointSyncOccupancy(ent);
+		if (FlyingRespawnReplayMustCancel(ent)) {
+			FlyingRespawnCancelActiveReplay(ent);
 			return;
 		}
-		while (G_FlyingRespawn_OverrideCmd(state, level.time, &ent->client->pers.cmd)) {
-			ClientThink_real(ent);
-		}
+		FlyingRespawnRunDueReplayCommands(ent);
 		if (state->replay.manualReplay) {
 			if (!G_FlyingRespawn_FinishManualReplay(state, level.time, ent->client->pers.practice)) {
 				FlyingRespawnCountdown(ent);
@@ -6188,12 +6216,7 @@ static void FlyingRespawnThink(gentity_t *ent)
 					state->replay.mismatchCount, state->replay.maxOriginError, state->replay.maxVelocityError));
 			/* Static waiting runs no movement. Begin its first live step at this tick. */
 			if (staticReplay) {
-				G_FlyingRespawn_ReleaseStaticDeadlines(state, level.time, &actual);
-				G_FlyingRespawn_WriteMovement(&ent->client->ps, &actual, 0);
-				ent->client->jetPackDebReduce = actual.jetPackDebReduce;
-				ent->client->jetPackDebRecharge = actual.jetPackDebRecharge;
-				ent->client->overheatRechargeDebReduce = actual.overheatRechargeDebReduce;
-				ent->client->ps.commandTime = level.time - 1;
+				FlyingRespawnReleaseStaticReplay(ent, &actual);
 			}
 			FlyingRespawnRelease(ent, qfalse);
 		}
