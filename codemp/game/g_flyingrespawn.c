@@ -380,9 +380,41 @@ static usercmd_t FR_StartCmd(const flyingRespawnState_t *state, int time)
 	return cmd;
 }
 
+static int FR_RebaseReplayCommandTime(const flyingRespawnReplay_t *replay, int sourceTime)
+{
+	int64_t rebased = (int64_t)sourceTime + replay->startServerTime - replay->selection.snapshot.serverTime;
+	if (rebased > INT_MAX) return INT_MAX;
+	return rebased < INT_MIN ? INT_MIN : (int)rebased;
+}
+
+static void FR_InitializeReplay(flyingRespawnState_t *state, const flyingRespawnSelection_t *selection,
+	const usercmd_t *startCmd, int serverTime, int releaseServerTime)
+{
+	memset(&state->replay, 0, sizeof(state->replay));
+	state->replay.active = qtrue;
+	state->replay.selection = *selection;
+	state->replay.startServerTime = serverTime;
+	state->replay.frameCmd = *startCmd;
+	state->replay.frameCmd.serverTime = FR_RebaseReplayCommandTime(&state->replay, startCmd->serverTime);
+	state->replay.releaseServerTime = releaseServerTime;
+}
+
+static void FR_PrepareReplayValidation(flyingRespawnState_t *state,
+	const flyingRespawnMovement_t *expectedMovement, int expectedSecondaryMs)
+{
+	state->replay.expectedMovement = *expectedMovement;
+	FR_RebaseMovementTimestamps(&state->replay.expectedMovement,
+		state->replay.startServerTime - state->replay.selection.snapshot.serverTime);
+	FR_CanonicalizeMovementForComparison(&state->replay.expectedMovement);
+	state->replay.expectedSecondaryMs = expectedSecondaryMs;
+	state->secondaryBaseMs = expectedSecondaryMs;
+	state->secondaryRunning = qfalse;
+}
+
 qboolean G_FlyingRespawn_BeginTestReplay(flyingRespawnState_t *state, int serverTime, int durationMs)
 {
 	flyingRespawnSelection_t selection;
+	usercmd_t startCmd;
 	int i;
 	const flyingRespawnSnapshot_t *end = NULL;
 	if (!state->testMode || state->replay.active || durationMs < 0 || durationMs > FLYING_RESPAWN_MAX_TEST_MS || (int64_t)serverTime - durationMs < INT_MIN) return qfalse;
@@ -400,20 +432,12 @@ qboolean G_FlyingRespawn_BeginTestReplay(flyingRespawnState_t *state, int server
 		end = snapshot;
 	}
 	if (!end) return qfalse;
-	memset(&state->replay, 0, sizeof(state->replay));
-	state->replay.active = state->replay.testReplay = qtrue;
-	state->replay.selection = selection;
-	state->replay.startServerTime = serverTime;
-	state->replay.frameCmd = FR_StartCmd(state, selection.snapshot.serverTime);
-	state->replay.frameCmd.serverTime = FR_ShiftTime(state->replay.frameCmd.serverTime, serverTime - selection.snapshot.serverTime);
-	state->replay.releaseServerTime = serverTime + serverTime - selection.snapshot.serverTime;
-	state->replay.expectedMovement = end->movement;
+	startCmd = FR_StartCmd(state, selection.snapshot.serverTime);
+	FR_InitializeReplay(state, &selection, &startCmd, serverTime,
+		serverTime + serverTime - selection.snapshot.serverTime);
+	state->replay.testReplay = qtrue;
 	state->replay.syntheticContact = *end;
-	FR_RebaseMovementTimestamps(&state->replay.expectedMovement, serverTime - selection.snapshot.serverTime);
-	FR_CanonicalizeMovementForComparison(&state->replay.expectedMovement);
-	state->replay.expectedSecondaryMs = G_FlyingRespawn_GetSecondaryElapsed(state, serverTime);
-	state->secondaryBaseMs = state->replay.expectedSecondaryMs;
-	state->secondaryRunning = qfalse;
+	FR_PrepareReplayValidation(state, &end->movement, G_FlyingRespawn_GetSecondaryElapsed(state, serverTime));
 	state->runInvalid = state->testReplayUsed = qtrue;
 	return qtrue;
 }
@@ -421,17 +445,14 @@ qboolean G_FlyingRespawn_BeginTestReplay(flyingRespawnState_t *state, int server
 static qboolean FR_BeginCapturedReplay(flyingRespawnState_t *state,
     const flyingRespawnCapture_t *capture, const flyingRespawnSnapshot_t *end, int serverTime)
 {
+    flyingRespawnSelection_t selection;
     int64_t duration = (int64_t)end->serverTime - capture->start.serverTime;
     if (duration < 0 || (int64_t)serverTime + duration > INT_MAX) return qfalse;
-    memset(&state->replay, 0, sizeof(state->replay));
-    state->replay.active = qtrue;
-    state->replay.selection.snapshot = capture->start;
-    state->replay.selection.endServerTime = end->serverTime;
-    state->replay.selection.commandCount = capture->commandCount;
-    state->replay.startServerTime = serverTime;
-    state->replay.frameCmd = capture->startCmd;
-    state->replay.frameCmd.serverTime = FR_ShiftTime(state->replay.frameCmd.serverTime, serverTime - capture->start.serverTime);
-    state->replay.releaseServerTime = serverTime + (int)duration;
+    memset(&selection, 0, sizeof(selection));
+    selection.snapshot = capture->start;
+    selection.endServerTime = end->serverTime;
+    selection.commandCount = capture->commandCount;
+    FR_InitializeReplay(state, &selection, &capture->startCmd, serverTime, serverTime + (int)duration);
     return qtrue;
 }
 
@@ -457,12 +478,7 @@ qboolean G_FlyingRespawn_BeginCheckpointReplay(flyingRespawnState_t *state, int 
 	flyingRespawnCapture_t *capture = &state->automaticCheckpoint;
 	if (!enabled || state->replay.active || !capture->valid || capture->pending ||
         !FR_BeginCapturedReplay(state, capture, &capture->handoff, time)) return qfalse;
-	state->replay.expectedMovement = capture->handoff.movement;
-	FR_RebaseMovementTimestamps(&state->replay.expectedMovement, time - capture->start.serverTime);
-	FR_CanonicalizeMovementForComparison(&state->replay.expectedMovement);
-	state->replay.expectedSecondaryMs = capture->secondaryElapsedMs;
-	state->secondaryBaseMs = capture->secondaryElapsedMs;
-	state->secondaryRunning = qfalse;
+	FR_PrepareReplayValidation(state, &capture->handoff.movement, capture->secondaryElapsedMs);
 	if (state->respawnCount < INT_MAX) state->respawnCount++;
 	/* A zero-duration capture starts at the post-contact state already. */
 	state->replay.checkpointTouched = capture->start.serverTime >= capture->snapshot.serverTime;
@@ -517,7 +533,7 @@ qboolean G_FlyingRespawn_OverrideCmd(flyingRespawnState_t *state, int time, user
 	if (!FR_ReplayCommandAt(state, replay->commandCursor, &next) || !FR_ReplayCommandDue(replay, &next, time)) return qfalse;
 	replay->commandCursor++;
 	*cmd = next.cmd;
-	cmd->serverTime += replay->startServerTime - replay->selection.snapshot.serverTime;
+	cmd->serverTime = FR_RebaseReplayCommandTime(replay, cmd->serverTime);
 	replay->frameCmd = *cmd;
 	return qtrue;
 }
@@ -540,7 +556,7 @@ qboolean G_FlyingRespawn_FrameCmd(flyingRespawnState_t *state, int time, usercmd
 		flyingRespawnCmd_t next;
 		if (!FR_ReplayCommandAt(state, i, &next) || !FR_ReplayCommandDue(replay, &next, time)) break;
 		*cmd = next.cmd;
-		cmd->serverTime = FR_ShiftTime(cmd->serverTime, replay->startServerTime - replay->selection.snapshot.serverTime);
+		cmd->serverTime = FR_RebaseReplayCommandTime(replay, cmd->serverTime);
 	}
 	return qtrue;
 }
@@ -553,6 +569,11 @@ static void FR_MarkStaticContact(flyingRespawnState_t *state, int time)
 		state->checkpointContactSeen[entity] = 1;
 		state->checkpointTouchTimes[entity] = time;
 	}
+}
+
+static qboolean FR_ReplayReadyToFinish(const flyingRespawnReplay_t *replay, int time, int commandCount)
+{
+	return replay->active && time >= replay->releaseServerTime && replay->commandCursor >= commandCount;
 }
 
 void G_FlyingRespawn_ReleaseStaticDeadlines(const flyingRespawnState_t *state, int time, flyingRespawnMovement_t *movement)
@@ -627,8 +648,7 @@ void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int time, 
 qboolean G_FlyingRespawn_TryCompleteValidatedReplay(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *actual, usercmd_t *cmd)
 {
 	flyingRespawnReplay_t *replay = &state->replay;
-	if (!actual || !cmd || !replay->active || replay->manualReplay || time < replay->releaseServerTime ||
-		replay->commandCursor < replay->selection.commandCount) return qfalse;
+	if (!actual || !cmd || replay->manualReplay || !FR_ReplayReadyToFinish(replay, time, replay->selection.commandCount)) return qfalse;
 	if (!FR_MovementMatches(replay, actual) || G_FlyingRespawn_GetSecondaryElapsed(state, time) != replay->expectedSecondaryMs ||
 		(!replay->testReplay && !replay->checkpointTouched)) {
 		replay->mismatchCount++;
@@ -815,8 +835,7 @@ qboolean G_FlyingRespawn_BeginManualReplay(flyingRespawnState_t *state, int time
 qboolean G_FlyingRespawn_FinishManualReplay(flyingRespawnState_t *state, int time, qboolean practice)
 {
 	flyingRespawnReplay_t *replay = &state->replay;
-	if (!practice || !replay->active || !replay->manualReplay || time < replay->releaseServerTime ||
-		replay->commandCursor < state->manualSave.commandCount) return qfalse;
+	if (!practice || !replay->manualReplay || !FR_ReplayReadyToFinish(replay, time, state->manualSave.commandCount)) return qfalse;
 	replay->active = qfalse;
 	return qtrue;
 }
