@@ -123,14 +123,14 @@ void G_FlyingRespawn_ParseCheckpointConfig(flyingRespawnCheckpointConfig_t *conf
 qboolean G_FlyingRespawn_OnTimerStart(flyingRespawnState_t *state, int serverTime, int rewindMs, int releaseMs, int testMode, int mapRewindMs);
 /* Call after normal progress. Every new crossing discards the prior owner; continuous
  * same-entity touches (at most 250 ms apart) keep the original contact/deadline. */
-qboolean G_FlyingRespawn_OnCheckpointTouch(flyingRespawnState_t *state, int serverTime, int entityNum, const flyingRespawnCheckpointConfig_t *config, const flyingRespawnMovement_t *movement);
+qboolean G_FlyingRespawn_CaptureCheckpointOnTouch(flyingRespawnState_t *state, int serverTime, int entityNum, const flyingRespawnCheckpointConfig_t *config, const flyingRespawnMovement_t *movement);
 qboolean G_FlyingRespawn_IsExpectedCheckpointTouch(const flyingRespawnState_t *state, int entityNum);
 /* Also used by static second-respawn after installing the recorded contact pose. */
 qboolean G_FlyingRespawn_ApplyExpectedCheckpointProgress(flyingRespawnState_t *state, flyingRespawnMovement_t *movement);
 void G_FlyingRespawn_RecordExecutionCmd(flyingRespawnState_t *state, int serverTime, const usercmd_t *cmd);
 void G_FlyingRespawn_RecordState(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
 /* Start a continuous stream before live movement after replay or external setup. */
-void G_FlyingRespawn_RecordHandoff(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
+void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
 qboolean G_FlyingRespawn_BeginTestReplay(flyingRespawnState_t *state, int serverTime, int durationMs);
 qboolean G_FlyingRespawn_BeginCheckpointReplay(flyingRespawnState_t *state, int serverTime, qboolean enabled);
 void G_FlyingRespawn_BufferLiveCmd(flyingRespawnState_t *state, const usercmd_t *cmd);
@@ -143,9 +143,9 @@ int G_FlyingRespawn_ShiftDeadline(int deadline, int timeOffset);
 /* Only returns recorded movement steps when they are due; live input stays buffered. */
 qboolean G_FlyingRespawn_OverrideCmd(flyingRespawnState_t *state, int serverTime, usercmd_t *cmd);
 /* Returns true once at GO, after validating the pre-live state and installing live input. */
-qboolean G_FlyingRespawn_Advance(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *actual, usercmd_t *cmd);
+qboolean G_FlyingRespawn_TryCompleteValidatedReplay(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *actual, usercmd_t *cmd);
 /* Returns a ready-to-install contact snapshot with already shifted absolute timestamps. */
-qboolean G_FlyingRespawn_HandleSecondPress(flyingRespawnState_t *state, int serverTime, flyingRespawnSnapshot_t *contact);
+qboolean G_FlyingRespawn_HandleStandstillRespawn(flyingRespawnState_t *state, int serverTime, flyingRespawnSnapshot_t *contact);
 int G_FlyingRespawn_QuantizeCmdTime(const flyingRespawnState_t *state, int commandTime, int quantumMs);
 qboolean G_FlyingRespawn_CancelReplay(flyingRespawnState_t *state, int serverTime, usercmd_t *cmd);
 void G_FlyingRespawn_ReadMovement(flyingRespawnMovement_t *movement, const playerState_t *ps, int movementStyle, int checkpoints, int courseID);
@@ -155,7 +155,7 @@ void G_FlyingRespawn_ClearAutomaticCheckpoint(flyingRespawnState_t *state);
 qboolean G_FlyingRespawn_BeginManualReplay(flyingRespawnState_t *state, int serverTime, qboolean practice);
 /* True once, after all recorded movement ran; caller may then restore the practice timer. */
 qboolean G_FlyingRespawn_FinishManualReplay(flyingRespawnState_t *state, int serverTime, qboolean practice);
-qboolean G_FlyingRespawn_CaptureAutomaticHandoff(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
+qboolean G_FlyingRespawn_FinalizeCheckpointCapture(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
 void G_FlyingRespawn_ResetSecondarySegment(flyingRespawnState_t *state, int serverTime, int baseMs);
 int G_FlyingRespawn_GetSecondaryElapsed(const flyingRespawnState_t *state, int serverTime);
 qboolean G_FlyingRespawn_IsRunInvalid(const flyingRespawnState_t *state);

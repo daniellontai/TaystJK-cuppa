@@ -180,7 +180,7 @@ qboolean G_FlyingRespawn_OnTimerStart(flyingRespawnState_t *state, int time, int
 	return configured;
 }
 
-qboolean G_FlyingRespawn_OnCheckpointTouch(flyingRespawnState_t *state, int time, int entityNum, const flyingRespawnCheckpointConfig_t *config, const flyingRespawnMovement_t *movement)
+qboolean G_FlyingRespawn_CaptureCheckpointOnTouch(flyingRespawnState_t *state, int time, int entityNum, const flyingRespawnCheckpointConfig_t *config, const flyingRespawnMovement_t *movement)
 {
 	int rewindMs, releaseMs;
 	if (entityNum < 0 || entityNum >= MAX_GENTITIES) return qfalse;
@@ -557,7 +557,7 @@ void G_FlyingRespawn_ReleaseStaticDeadlines(const flyingRespawnState_t *state, i
     FR_ShiftPausableDeadlines(movement, late);
 }
 
-qboolean G_FlyingRespawn_HandleSecondPress(flyingRespawnState_t *state, int time, flyingRespawnSnapshot_t *contact)
+qboolean G_FlyingRespawn_HandleStandstillRespawn(flyingRespawnState_t *state, int time, flyingRespawnSnapshot_t *contact)
 {
 	flyingRespawnReplay_t *replay = &state->replay;
 	int remaining;
@@ -609,7 +609,7 @@ static qboolean FR_MovementMatches(flyingRespawnReplay_t *replay, const flyingRe
 	return matches && memcmp(&a, &expected, sizeof(a)) == 0;
 }
 
-void G_FlyingRespawn_RecordHandoff(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
+void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
 {
 	/* Replay handoff and external setup both break continuity with older poses. */
 	state->stateHead = state->stateCount = 0;
@@ -621,7 +621,7 @@ void G_FlyingRespawn_RecordHandoff(flyingRespawnState_t *state, int time, const 
 	state->historyBoundaryBeforeMovement = qtrue;
 }
 
-qboolean G_FlyingRespawn_Advance(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *actual, usercmd_t *cmd)
+qboolean G_FlyingRespawn_TryCompleteValidatedReplay(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *actual, usercmd_t *cmd)
 {
 	flyingRespawnReplay_t *replay = &state->replay;
 	if (!actual || !cmd || !replay->active || replay->manualReplay || time < replay->releaseServerTime ||
@@ -842,7 +842,7 @@ static qboolean FR_CaptureAutomaticStart(flyingRespawnState_t *state, int time, 
 	return qtrue;
 }
 
-qboolean G_FlyingRespawn_CaptureAutomaticHandoff(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
+qboolean G_FlyingRespawn_FinalizeCheckpointCapture(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
 {
 	flyingRespawnCapture_t *capture = &state->automaticCheckpoint;
 	if (!movement || !capture->pending || state->replay.active || time < capture->releaseServerTime) return qfalse;

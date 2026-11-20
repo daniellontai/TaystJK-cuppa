@@ -174,10 +174,10 @@ static void StaticForceWait(void)
     player->client->jetPackDebRecharge = zero ? 0 : 1300;
     player->client->overheatRechargeDebReduce = zero ? 0 : 1350;
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-    CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1700, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
-    CHECK(G_FlyingRespawn_HandleSecondPress(state, 2050, &contact));
+    CHECK(G_FlyingRespawn_HandleStandstillRespawn(state, 2050, &contact));
     G_FlyingRespawn_WriteMovement(&player->client->ps, &contact.movement, 0);
     player->client->jetPackDebReduce = contact.movement.jetPackDebReduce;
     player->client->jetPackDebRecharge = contact.movement.jetPackDebRecharge;
@@ -187,7 +187,7 @@ static void StaticForceWait(void)
     CHECK(player->client->ps.fd.forcePower == 80);
     CHECK(player->client->ps.fd.forcePowerRegenDebounceTime == 2575);
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_Advance(state, 2500 + late, &movement, &player->client->pers.cmd));
+    CHECK(G_FlyingRespawn_TryCompleteValidatedReplay(state, 2500 + late, &movement, &player->client->pers.cmd));
     G_FlyingRespawn_CaptureMovement(player, &movement);
     G_FlyingRespawn_ReleaseStaticDeadlines(state, 2500 + late, &movement);
     G_FlyingRespawn_WriteMovement(&player->client->ps, &movement, 0);
@@ -224,8 +224,8 @@ static void FlyingFrameInput(void)
     G_FlyingRespawn_RecordExecutionCmd(state, 1000, &source);
     G_FlyingRespawn_CaptureMovement(player, &movement);
     G_FlyingRespawn_RecordState(state, 1000, &movement);
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
-    CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1200, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1200, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
     G_FlyingRespawn_WriteMovement(&player->client->ps, &state->replay.selection.snapshot.movement, 1000);
     live.upmove = 0;
@@ -251,8 +251,8 @@ static void ReplayTimerBrushes(void)
     flyingRespawnCheckpointConfig_t config = {0};
     CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 100, 0, 0));
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-    CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1300, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1300, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
     trigger->inuse = target->inuse = qtrue;
     trigger->s.number = MAX_CLIENTS;
@@ -306,8 +306,8 @@ static void StaticTribesServerFrames(void)
     CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 500, 0, 0));
     player->client->ps.commandTime = 1200;
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-    CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1700, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
     level.time = 2050;
     CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
@@ -317,7 +317,7 @@ static void StaticTribesServerFrames(void)
     CHECK(state->replay.active);
     CHECK(player->client->jetPackDebReduce == 2575);
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_Advance(state, 2550, &movement, &player->client->pers.cmd));
+    CHECK(G_FlyingRespawn_TryCompleteValidatedReplay(state, 2550, &movement, &player->client->pers.cmd));
     G_FlyingRespawn_CaptureMovement(player, &movement);
     G_FlyingRespawn_ReleaseStaticDeadlines(state, 2550, &movement);
     G_FlyingRespawn_WriteMovement(&player->client->ps, &movement, 0);
@@ -355,12 +355,12 @@ static void StaticCommandAcknowledgment(void)
         CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 6000, 0, 0));
         player->client->ps.commandTime = 1200;
         G_FlyingRespawn_CaptureMovement(player, &movement);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
         recorded.serverTime = 1250;
         recorded.forwardmove = 37;
         recorded.angles[YAW] = 12345;
         G_FlyingRespawn_RecordExecutionCmd(state, 1250, &recorded);
-        CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 7200, &movement));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 7200, &movement));
         CHECK(state->automaticCheckpoint.commandCount == 1);
         CHECK(state->automaticCheckpoint.commands != NULL);
         if (state->automaticCheckpoint.commandCount != 1 || !state->automaticCheckpoint.commands) {
@@ -436,8 +436,8 @@ static void StaticAcknowledgmentCancellation(void)
         usercmd_t live = {0};
         CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 500, 0, 0));
         G_FlyingRespawn_CaptureMovement(player, &movement);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-        CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1700, &movement));
         CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
         level.time = 2050;
         CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
@@ -466,8 +466,8 @@ static void StaticServerFrameTimeout(void)
     level.maxclients = 0;
     CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 500, 0, 0));
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-    CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1700, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 100000, qtrue));
     level.time = 100050;
     CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
@@ -650,7 +650,7 @@ static void MovementResources(void)
         ps->fd.forcePowerLevel[FP_LEVITATION] = 1;
         player->client->savedJumpLevel = 2;
         G_FlyingRespawn_CaptureMovement(player, &movement);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
         ps->stats[STAT_DASHTIME] = ps->stats[STAT_WJTIME] = ps->stats[STAT_JUMPTIME] = 0;
         ps->jetpackFuel = 1;
         ps->eFlags = EF_TALK;
@@ -689,7 +689,7 @@ static void MovementResources(void)
         if (field == 11) ps->fd.forcePowerLevel[FP_LEVITATION]++;
         if (field == 12) player->client->savedJumpLevel++;
         G_FlyingRespawn_CaptureMovement(player, &movement);
-        CHECK(G_FlyingRespawn_Advance(state, 2000, &movement, &player->client->pers.cmd));
+        CHECK(G_FlyingRespawn_TryCompleteValidatedReplay(state, 2000, &movement, &player->client->pers.cmd));
         CHECK(state->runInvalid == (field < 13) && state->mismatch == (field < 13));
         CHECK(player->client->pers.stats.startTime == 777);
         CHECK(player->client->pers.stats.startLevelTime == 888);
@@ -722,8 +722,8 @@ static void StaticJetpackResources(void)
         player->client->overheatRechargeDebReduce = zero ? 0 : 1350;
         CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 500, 0, 0));
         G_FlyingRespawn_CaptureMovement(player, &movement);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-        CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1700, &movement));
         CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
         level.time = 2050;
         CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
@@ -781,7 +781,7 @@ static void CoopTimerStartReset(void)
     flyingRespawnCheckpointConfig_t config = {0};
     CHECK(G_FlyingRespawn_OnTimerStart(state, 100, 0, 0, 0, 0));
     CHECK(G_FlyingRespawn_CaptureManual(state, 200, &movement));
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 200, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 200, 20, &config, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 300, qtrue));
     state->runInvalid = state->mismatch = state->testReplayUsed = qtrue;
     state->respawnCount = 4;
@@ -822,8 +822,8 @@ static void ProgressCountdown(void)
     player->client->ps.saberHolstered = 0;
     CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 1500, 0, 0));
     G_FlyingRespawn_CaptureMovement(player, &movement);
-    CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
-    CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 2700, &movement));
+    CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
+    CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 2700, &movement));
     player->client->ps.weapon = WP_DISRUPTOR;
     player->client->ps.weaponstate = WEAPON_READY;
     player->client->ps.weaponTime = 0;
@@ -1140,8 +1140,8 @@ static void PracticeBookmarkTransaction(void)
         CHECK(G_FlyingRespawn_OnTimerStart(state, 600, 500, 0, 0, 500));
         G_FlyingRespawn_CaptureMovement(player, &initial);
         G_FlyingRespawn_RecordState(state, 600, &initial);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 700, 20, &config, &initial));
-        CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 800, &initial));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 700, 20, &config, &initial));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 800, &initial));
         SetTimes(1100, 20000);
         player->client->pers.stats.startTime = mode == 1 ? 0 : mode == 2 ? 20000 : 11500;
         player->client->pers.stats.startLevelTime = 900;
@@ -1472,7 +1472,7 @@ static void ManualSetupSameTickBoundary(void)
     level.time = 1050;
     RunCommandWithArg("launch", "1500");
     G_FlyingRespawn_CaptureMovement(player, &setup);
-    G_FlyingRespawn_RecordHandoff(state, level.time, &setup);
+    G_FlyingRespawn_StartHistorySegment(state, level.time, &setup);
     MomentumStep(1050, 37, 0);
     afterFirst = player->client->ps.origin[0];
     MomentumStep(1100, 0, 0);
@@ -1617,8 +1617,8 @@ static void SetupPreservesOwnersAndWindow(void)
             G_FlyingRespawn_CaptureMovement(player, &movement);
             config.hasRewind = qtrue;
             config.rewindMs = 0;
-            CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1000, 20, &config, &movement));
-            if (!pending) CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1200, &movement));
+            CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1000, 20, &config, &movement));
+            if (!pending) CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1200, &movement));
             CHECK(state->automaticCheckpoint.pending == pending);
             level.time = 1250;
             if (noclip) {
@@ -1784,8 +1784,8 @@ static void NoclipCancellationView(void)
         level.time = 1100;
         RunCommand("savepos");
         G_FlyingRespawn_RecordState(state, 1100, &movement);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
-        CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1600, &movement));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1600, &movement));
         level.time = 2000;
         if (mode == 0) RunCommand("respos");
         else if (mode == 3) CHECK(G_FlyingRespawn_HandleTestReplay(player, 100));
@@ -2309,8 +2309,8 @@ static void SavePointOccupancyReplayMatrix(void)
         level.time = 1050;
         RunCommand("savepos");
         G_FlyingRespawn_RecordState(state, 1100, &movement);
-        CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
-        CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1200, &movement));
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1200, &movement));
         player->client->pers.addSavePointInside = qfalse;
         level.time = 2000;
         if (mode == 3) {
@@ -2447,8 +2447,8 @@ static void ReplaySettingCommandResets(void)
             player->client->tempSpectate = -1;
             CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 500, 0, 0));
             G_FlyingRespawn_CaptureMovement(player, &movement);
-            CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
-            CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1600, &movement));
+            CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+            CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1600, &movement));
             level.time = 2000;
             if (replay) { g_enableFlyingRespawn.integer = 1; CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player)); }
             if (replay == 2) {
@@ -2495,8 +2495,8 @@ static void ReplayJumpContextModes(void)
             level.time = 1100;
             RunCommand("savepos");
             G_FlyingRespawn_RecordState(state, 1100, &movement);
-            CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
-            CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1200, &movement));
+            CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+            CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1200, &movement));
             player->client->ps.fd.forcePowerLevel[FP_LEVITATION] = 3;
             player->client->savedJumpLevel = saved ? 0 : 2;
             level.time = 2000;
@@ -2760,7 +2760,7 @@ static void FinishCoopActiveReplay(void)
             }
             CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 0, 0, 0));
             movement.commandTime = 1200;
-            CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1200, 20, &config, &movement));
+            CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1200, 20, &config, &movement));
             CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 5000, qtrue));
             InitGameAccountStuff();
             CHECK(sqlite3_open("./data.db", &db) == SQLITE_OK);
@@ -2776,7 +2776,7 @@ static void FinishCoopActiveReplay(void)
             CHECK(commandsSent == 0);
             movement.commandTime = 5000;
             movement.origin[0] = mismatch ? 10 : 0;
-            CHECK(G_FlyingRespawn_Advance(state, 5000, &movement, &cmd));
+            CHECK(G_FlyingRespawn_TryCompleteValidatedReplay(state, 5000, &movement, &cmd));
             CHECK(state->runInvalid == mismatch);
             TimerStop(finish, player, NULL);
             CHECK(Scalar(db, "SELECT count(*) FROM LocalRun") == (mismatch ? 0 : 2));
@@ -2836,10 +2836,10 @@ static void CheckpointAmmoRestoration(void)
             cmd.serverTime = 1100;
             G_FlyingRespawn_RecordExecutionCmd(state, 1100, &cmd);
             G_FlyingRespawn_CaptureMovement(player, &movement);
-            CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
+            CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
             if (positive) player->client->ps.ammo[AMMO_DETPACK] = 0;
             G_FlyingRespawn_CaptureMovement(player, &movement);
-            if (positive) CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1200, &movement));
+            if (positive) CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1200, &movement));
             CHECK(state->automaticCheckpoint.valid);
             CHECK(state->automaticCheckpoint.start.serverTime == 1000);
             CHECK(state->automaticCheckpoint.commandCount == 1);

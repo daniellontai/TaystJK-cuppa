@@ -1947,7 +1947,7 @@ static void FlyingRespawnCheckpointTouch(gentity_t *trigger, gentity_t *player, 
 	if (!player->client->pers.stats.startTime) return;
 	if (disabled) config.disabled = qtrue;
 	G_FlyingRespawn_CaptureMovement(player, &movement);
-	G_FlyingRespawn_OnCheckpointTouch(&player->client->pers.flyingRespawn, level.time,
+	G_FlyingRespawn_CaptureCheckpointOnTouch(&player->client->pers.flyingRespawn, level.time,
 		trigger->s.number, &config, &movement);
 }
 
@@ -1971,7 +1971,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		G_FlyingRespawn_ApplyExpectedCheckpointProgress(flyingRespawn, &movement);
 		player->client->pers.stats.checkpoints = movement.checkpoints;
 		player->client->pers.stats.courseID = movement.courseID;
-		G_FlyingRespawn_OnCheckpointTouch(flyingRespawn, level.time, trigger->s.number,
+		G_FlyingRespawn_CaptureCheckpointOnTouch(flyingRespawn, level.time, trigger->s.number,
 			&trigger->flyingRespawnCheckpoint, &movement);
 		/* No new capture, ordinary text, reset timer, or secondary-clock commit. */
 		return;

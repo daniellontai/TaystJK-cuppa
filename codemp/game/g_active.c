@@ -5176,7 +5176,7 @@ void ClientThink_real( gentity_t *ent ) {
 		if (state->historyCapacity) {
 			/* Use the mode selected above, without repeating any mode policy. */
 			historyBoundary.pmType = client->ps.pm_type;
-			G_FlyingRespawn_RecordHandoff(state, level.time, &historyBoundary);
+			G_FlyingRespawn_StartHistorySegment(state, level.time, &historyBoundary);
 			G_FlyingRespawn_RecordExecutionCmd(state, level.time, &historyInput);
 			state->historyNoclip = qfalse;
 		}
@@ -6007,7 +6007,7 @@ static void FlyingRespawnRelease(gentity_t *ent, qboolean manual)
 	else if (!state->replay.hasLiveCmd) ent->client->pers.cmd.serverTime = ent->client->ps.commandTime;
 	SavePointSyncOccupancy(ent);
 	G_FlyingRespawn_CaptureMovement(ent, &movement);
-	G_FlyingRespawn_RecordHandoff(state, level.time, &movement);
+	G_FlyingRespawn_StartHistorySegment(state, level.time, &movement);
 	trap->SendServerCommand(ent - g_entities, "cp \"^2GO!\"");
 }
 
@@ -6065,7 +6065,7 @@ qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent)
 	flyingRespawnSnapshot_t contact;
 	/* The enable cvar gates a new playback only; an active playback keeps its deadline. */
 	if (state->replay.active) {
-		if (!G_FlyingRespawn_HandleSecondPress(state, level.time, &contact)) return qfalse;
+		if (!G_FlyingRespawn_HandleStandstillRespawn(state, level.time, &contact)) return qfalse;
 		ent->client->ps.eFlags |= EF_FLYING_RESPAWN;
 		G_FlyingRespawn_FrameCmd(state, level.time, &ent->client->pers.cmd);
 		G_FlyingRespawn_RestoreMovement(ent, &contact, 0);
@@ -6145,7 +6145,7 @@ static void FlyingRespawnPostMovement(gentity_t *ent)
 	if (state->replay.active) return;
 	G_FlyingRespawn_CaptureMovement(ent, &movement);
 	G_FlyingRespawn_RecordState(state, level.time, &movement);
-	G_FlyingRespawn_CaptureAutomaticHandoff(state, level.time, &movement);
+	G_FlyingRespawn_FinalizeCheckpointCapture(state, level.time, &movement);
 	SavePointPostMovement(ent);
 }
 
@@ -6177,7 +6177,7 @@ static void FlyingRespawnThink(gentity_t *ent)
 			FlyingRespawnManualRelease(ent);
 		} else {
 			G_FlyingRespawn_CaptureMovement(ent, &actual);
-			if (!G_FlyingRespawn_Advance(state, level.time, &actual, &ent->client->pers.cmd)) {
+			if (!G_FlyingRespawn_TryCompleteValidatedReplay(state, level.time, &actual, &ent->client->pers.cmd)) {
 				FlyingRespawnCountdown(ent);
 				return;
 			}

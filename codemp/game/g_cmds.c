@@ -7271,7 +7271,7 @@ static void Cmd_Launch_f(gentity_t *ent)
 			state->historyNoclip = qtrue;
 		} else if (state->historyCapacity) {
 			G_FlyingRespawn_CaptureMovement(ent, &movement);
-			G_FlyingRespawn_RecordHandoff(state, level.time, &movement);
+			G_FlyingRespawn_StartHistorySegment(state, level.time, &movement);
 		}
 	}
 }

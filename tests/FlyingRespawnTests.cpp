@@ -23,13 +23,13 @@ struct FlyingPlayback : FlyingHistory {
         G_FlyingRespawn_RecordExecutionCmd(&state, 1200, &cmd);
         G_FlyingRespawn_RecordState(&state, 1200, &m);
         flyingRespawnCheckpointConfig_t config = {};
-        BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&state, 1200, 20, &config, &m));
+        BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&state, 1200, 20, &config, &m));
         m.commandTime = cmd.serverTime = 1300;
         m.origin[0] = 30; m.velocity[0] = 120; m.forcePower = 75; m.viewangles[YAW] = 90;
         cmd.upmove = 127;
         G_FlyingRespawn_RecordExecutionCmd(&state, 1300, &cmd);
         G_FlyingRespawn_RecordState(&state, 1300, &m);
-        BOOST_REQUIRE(G_FlyingRespawn_CaptureAutomaticHandoff(&state, 1300, &m));
+        BOOST_REQUIRE(G_FlyingRespawn_FinalizeCheckpointCapture(&state, 1300, &m));
     }
 };
 
@@ -63,7 +63,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_ammo_roundtrip_and_mismatch)
             h.state.replay.expectedMovement.ammo[i] = input.ammo[i];
             actual.ammo[i] = input.ammo[i] + changed;
             G_FlyingRespawn_ApplyExpectedCheckpointProgress(&h.state, &actual);
-            BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2300, &actual, &cmd));
+            BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2300, &actual, &cmd));
             BOOST_CHECK_EQUAL(h.state.mismatch, changed != 0);
         }
     }
@@ -84,14 +84,14 @@ BOOST_AUTO_TEST_CASE(flying_respawn_successive_checkpoint_rewinds_only_continuou
         actual.commandTime = 2300;
         if (stationary) {
             flyingRespawnSnapshot_t contact = {};
-            BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2150, &contact));
+            BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2150, &contact));
             actual = contact.movement;
         } else {
             while (G_FlyingRespawn_OverrideCmd(&h.state, 2300, &cmd)) {}
             G_FlyingRespawn_ApplyExpectedCheckpointProgress(&h.state, &actual);
         }
-        BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2300, &actual, &cmd));
-    G_FlyingRespawn_RecordHandoff(&h.state, 2300, &actual);
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2300, &actual, &cmd));
+    G_FlyingRespawn_StartHistorySegment(&h.state, 2300, &actual);
         const float goOrigin = actual.origin[0];
         actual.origin[0] += 5;
         actual.commandTime = cmd.serverTime = 2350;
@@ -100,7 +100,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_successive_checkpoint_rewinds_only_continuou
         G_FlyingRespawn_RecordState(&h.state, 2350, &actual);
         flyingRespawnCheckpointConfig_t config = {};
         config.hasRelease = qtrue;
-        BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 2350, 21, &config, &actual));
+        BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2350, 21, &config, &actual));
         BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 2300);
         BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.movement.origin[0], goOrigin);
         BOOST_REQUIRE_EQUAL(h.state.automaticCheckpoint.commandCount, 1);
@@ -110,7 +110,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_successive_checkpoint_rewinds_only_continuou
         BOOST_REQUIRE(G_FlyingRespawn_OverrideCmd(&h.state, 3050, &cmd));
         actual.commandTime = 3050;
         G_FlyingRespawn_ApplyExpectedCheckpointProgress(&h.state, &actual);
-        BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 3050, &actual, &cmd));
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 3050, &actual, &cmd));
         BOOST_CHECK(!h.state.mismatch);
         BOOST_CHECK_EQUAL(h.state.respawnCount, 2);
     }
@@ -126,8 +126,8 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_on_first_go_step_keeps_that_comma
     flyingRespawnMovement_t actual = h.state.automaticCheckpoint.handoff.movement;
     actual.commandTime = 2300;
     G_FlyingRespawn_ApplyExpectedCheckpointProgress(&h.state, &actual);
-    BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2300, &actual, &cmd));
-    G_FlyingRespawn_RecordHandoff(&h.state, 2300, &actual);
+    BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2300, &actual, &cmd));
+    G_FlyingRespawn_StartHistorySegment(&h.state, 2300, &actual);
     // The finish of the first live movement touches a checkpoint before post-movement recording.
     cmd.serverTime = actual.commandTime = 2301;
     cmd.forwardmove = 53;
@@ -135,14 +135,14 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_on_first_go_step_keeps_that_comma
     actual.origin[0] = 31;
     flyingRespawnCheckpointConfig_t config = {};
     config.hasRelease = qtrue;
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 2300, 21, &config, &actual));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2300, 21, &config, &actual));
     BOOST_REQUIRE_EQUAL(h.state.automaticCheckpoint.commandCount, 1);
     BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 3000, qtrue));
     BOOST_REQUIRE(G_FlyingRespawn_OverrideCmd(&h.state, 3000, &cmd));
     BOOST_CHECK_EQUAL(cmd.forwardmove, 53);
     actual.commandTime = 3001;
     G_FlyingRespawn_ApplyExpectedCheckpointProgress(&h.state, &actual);
-    BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 3000, &actual, &cmd));
+    BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 3000, &actual, &cmd));
     BOOST_CHECK(!h.state.mismatch);
 }
 
@@ -152,7 +152,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_test_second_press_uses_synthetic_contact)
     FlyingPlayback h;
     BOOST_REQUIRE(G_FlyingRespawn_BeginTestReplay(&h.state, 1300, 200));
     flyingRespawnSnapshot_t contact = {};
-    BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 1350, &contact));
+    BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 1350, &contact));
     BOOST_CHECK_EQUAL(contact.movement.origin[0], 30);
     BOOST_CHECK_EQUAL(contact.movement.velocity[0], 0);
     BOOST_CHECK_EQUAL(contact.movement.forcePower, 75);
@@ -161,7 +161,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_test_second_press_uses_synthetic_contact)
     usercmd_t live = {};
     live.forwardmove = live.upmove = 127;
     G_FlyingRespawn_BufferLiveCmd(&h.state, &live);
-    BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 1500, &contact.movement, &live));
+    BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 1500, &contact.movement, &live));
     BOOST_CHECK_EQUAL(live.upmove, 127);
     BOOST_CHECK_EQUAL(live.forwardmove, 127);
     BOOST_CHECK_EQUAL(h.state.respawnCount, 0);
@@ -194,10 +194,10 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_gate_commands_and_exact_handoff)
     flyingRespawnMovement_t actual = h.state.automaticCheckpoint.handoff.movement;
     actual.commandTime = 2200;
     h.state.replay.checkpointTouched = qtrue;
-    BOOST_CHECK(!G_FlyingRespawn_Advance(&h.state, 2200, &actual, &command));
+    BOOST_CHECK(!G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &actual, &command));
     BOOST_REQUIRE(G_FlyingRespawn_OverrideCmd(&h.state, 2200, &command));
     BOOST_CHECK_EQUAL(command.upmove, 127);
-    BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2200, &actual, &command));
+    BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &actual, &command));
     BOOST_CHECK(!h.state.replay.active);
     BOOST_CHECK(!h.state.runInvalid);
     BOOST_CHECK_EQUAL(command.forwardmove, 127);
@@ -207,7 +207,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_gate_commands_and_exact_handoff)
     BOOST_CHECK_EQUAL(h.state.secondaryBaseMs, 200);
     BOOST_CHECK_EQUAL(h.state.secondarySegmentStart, 2200);
     BOOST_CHECK_EQUAL(G_FlyingRespawn_GetSecondaryElapsed(&h.state, 2250), 250);
-    BOOST_CHECK(!G_FlyingRespawn_Advance(&h.state, 2200, &actual, &command));
+    BOOST_CHECK(!G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &actual, &command));
 }
 
 // Catches restoring post-release state for static mode, moving the deadline/count, or losing contact debounce.
@@ -216,7 +216,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_second_press_uses_static_contact)
     FlyingPlayback h;
     BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
     flyingRespawnSnapshot_t contact = {};
-    BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2050, &contact));
+    BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2050, &contact));
     BOOST_CHECK_EQUAL(contact.movement.origin[0], 20);
     BOOST_CHECK_EQUAL(contact.movement.velocity[0], 0);
     BOOST_CHECK_EQUAL(contact.movement.forcePower, 80);
@@ -228,9 +228,9 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_second_press_uses_static_contact)
     BOOST_CHECK_EQUAL(h.state.checkpointTouchTimes[20], 2050);
     usercmd_t command = {};
     BOOST_CHECK(!G_FlyingRespawn_OverrideCmd(&h.state, 2200, &command));
-    BOOST_CHECK(!G_FlyingRespawn_HandleSecondPress(&h.state, 2100, &contact));
-    BOOST_CHECK(!G_FlyingRespawn_Advance(&h.state, 2199, &contact.movement, &command));
-    BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2200, &contact.movement, &command));
+    BOOST_CHECK(!G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2100, &contact));
+    BOOST_CHECK(!G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2199, &contact.movement, &command));
+    BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &contact.movement, &command));
     BOOST_CHECK(!h.state.runInvalid);
     BOOST_CHECK_EQUAL(G_FlyingRespawn_GetSecondaryElapsed(&h.state, 2200), 200);
     BOOST_CHECK_EQUAL(h.state.checkpointTouchTimes[20], 2200);
@@ -254,7 +254,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_mismatch_invalidates_but_hands_off)
         if (field == 4) actual.checkpoints--;
         if (field == 5) h.state.secondaryBaseMs++;
         if (field == 6) h.state.replay.checkpointTouched = qfalse;
-        BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2200, &actual, &command));
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &actual, &command));
         BOOST_CHECK(h.state.mismatch);
         BOOST_CHECK(G_FlyingRespawn_IsRunInvalid(&h.state));
         BOOST_CHECK(!h.state.replay.active);
@@ -280,7 +280,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_test_mode_has_no_run_result)
     BOOST_REQUIRE(G_FlyingRespawn_OverrideCmd(&h.state, 61000, &command));
     BOOST_CHECK_EQUAL(command.forwardmove, 37);
     actual.commandTime = 61000;
-    BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 61000, &actual, &command));
+    BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 61000, &actual, &command));
     BOOST_CHECK_EQUAL(h.state.respawnCount, 0);
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     BOOST_CHECK(G_FlyingRespawn_IsRunInvalid(&h.state));
@@ -308,7 +308,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_static_pre_live_angles_and_force_ar
         FlyingPlayback h;
         BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
         flyingRespawnSnapshot_t contact = {};
-        BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2050, &contact));
+        BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2050, &contact));
         usercmd_t live = {};
         live.forwardmove = live.upmove = 127; live.angles[YAW] = 30000;
         G_FlyingRespawn_BufferLiveCmd(&h.state, &live);
@@ -317,7 +317,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_static_pre_live_angles_and_force_ar
         if (field == 2) contact.movement.velocity[0] = 100;
         if (field == 3) contact.movement.movementStyle++;
         if (field == 4) contact.movement.courseID++;
-        BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2200, &contact.movement, &live));
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &contact.movement, &live));
         BOOST_CHECK(h.state.mismatch);
         BOOST_CHECK_EQUAL(live.angles[YAW], 30000);
         BOOST_CHECK_EQUAL(live.forwardmove, 127);
@@ -379,7 +379,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_playback_frame_input_is_recorded_and_noncons
     BOOST_CHECK_EQUAL(command.upmove, 127);
     BOOST_CHECK_EQUAL(h.state.replay.commandCursor, 1);
     flyingRespawnSnapshot_t contact = {};
-    BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2150, &contact));
+    BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2150, &contact));
     BOOST_CHECK(!G_FlyingRespawn_FrameCmd(&h.state, 2199, &command));
     BOOST_CHECK_EQUAL(command.forwardmove, 0);
     BOOST_CHECK_EQUAL(command.upmove, 0);
@@ -653,7 +653,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_manual_shared_capture_owns_pending_automatic
     cmd.serverTime = movement.commandTime = 1100;
     G_FlyingRespawn_RecordExecutionCmd(&h.state, 1100, &cmd);
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 20, &config, &movement));
     BOOST_CHECK(h.state.automaticCheckpoint.pending);
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     for (int time = 1101; time <= 3100; ++time) {
@@ -661,7 +661,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_manual_shared_capture_owns_pending_automatic
         G_FlyingRespawn_RecordExecutionCmd(&h.state, time, &cmd);
         G_FlyingRespawn_RecordState(&h.state, time, &movement);
     }
-    BOOST_REQUIRE(G_FlyingRespawn_CaptureAutomaticHandoff(&h.state, 3100, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_FinalizeCheckpointCapture(&h.state, 3100, &movement));
     BOOST_CHECK(h.state.automaticCheckpoint.valid);
     BOOST_CHECK(!h.state.automaticCheckpoint.pending);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 1000);
@@ -833,11 +833,11 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_run_defaults_and_map_retention)
         G_FlyingRespawn_RecordState(&h.state, time, &movement);
     }
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1500, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1500, 20, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 1400);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.releaseServerTime, 1550);
     G_FlyingRespawn_ParseCheckpointConfig(&config, "0", "400", "0");
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1500, 21, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1500, 21, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 1100);
     BOOST_REQUIRE(G_FlyingRespawn_CaptureManual(&h.state, 1500, &movement));
     h.state.respawnCount = 4;
@@ -863,25 +863,25 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_later_touch_invalidates_without_f
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 0, 0, 0, 0));
     flyingRespawnMovement_t movement = {};
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 20, &config, &movement));
     BOOST_CHECK(h.state.automaticCheckpoint.valid);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.checkpointEntityNum, 20);
     config.disabled = qtrue;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 1200, 21, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1200, 21, &config, &movement));
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     BOOST_CHECK(!h.state.automaticCheckpoint.pending);
     config.disabled = qfalse;
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1300, 22, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1300, 22, &config, &movement));
     G_FlyingRespawn_ParseCheckpointConfig(&config, "0", "0", "100");
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1400, 23, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1400, 23, &config, &movement));
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     BOOST_CHECK(h.state.automaticCheckpoint.pending);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.snapshot.serverTime, 1400);
-    BOOST_CHECK(!G_FlyingRespawn_CaptureAutomaticHandoff(&h.state, 1499, &movement));
-    BOOST_REQUIRE(G_FlyingRespawn_CaptureAutomaticHandoff(&h.state, 1500, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_FinalizeCheckpointCapture(&h.state, 1499, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_FinalizeCheckpointCapture(&h.state, 1500, &movement));
     BOOST_CHECK(h.state.automaticCheckpoint.valid);
     G_FlyingRespawn_ParseCheckpointConfig(&config, "0", "500", "0");
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 1600, 24, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1600, 24, &config, &movement));
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     BOOST_CHECK(!h.state.automaticCheckpoint.pending);
 }
@@ -896,7 +896,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_expected_contact_restores_only_pr
     movement.checkpoints = 7;
     movement.courseID = 42;
     movement.origin[0] = 100;
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1200, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1200, 20, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.secondaryElapsedMs, 200);
     h.state.replay.active = qtrue;
     BOOST_CHECK(G_FlyingRespawn_IsExpectedCheckpointTouch(&h.state, 20));
@@ -915,7 +915,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_expected_contact_restores_only_pr
     BOOST_CHECK_EQUAL(movement.courseID, 42);
     BOOST_CHECK_EQUAL(movement.origin[0], 999);
     BOOST_CHECK(h.state.replay.checkpointTouched);
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 2200, 21, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2200, 21, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.snapshot.serverTime, 1200);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.secondaryElapsedMs, 200);
     // Static second-respawn uses the same progress operation without activating replay.
@@ -932,17 +932,17 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_continuous_touch_and_reentry)
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 0, 500, 0, 0));
     flyingRespawnMovement_t movement = {};
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 20, &config, &movement));
     for (int time : {1150, 1300, 1550}) {
-        BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, time, 20, &config, &movement));
+        BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, time, 20, &config, &movement));
         BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.releaseServerTime, 1600);
     }
-    BOOST_REQUIRE(G_FlyingRespawn_CaptureAutomaticHandoff(&h.state, 1600, &movement));
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1801, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_FinalizeCheckpointCapture(&h.state, 1600, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1801, 20, &config, &movement));
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.releaseServerTime, 2301);
     config.disabled = qtrue;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 1802, 21, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1802, 21, &config, &movement));
     BOOST_CHECK(!h.state.automaticCheckpoint.pending);
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
 }
@@ -954,11 +954,11 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_replay_contact_debounces_live_han
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 0, 0, 0, 0));
     flyingRespawnMovement_t movement = {};
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1200, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1200, 20, &config, &movement));
     h.state.replay.active = qtrue;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 5000, 20, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 5000, 20, &config, &movement));
     h.state.replay.active = qfalse;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 5050, 20, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 5050, 20, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.snapshot.serverTime, 1200);
 }
 
@@ -969,34 +969,34 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_overlapping_contacts_keep_indepen
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 0, 500, 0, 0));
     flyingRespawnMovement_t movement = {};
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 20, &config, &movement));
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 21, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 21, &config, &movement));
     for (int time = 1150; time <= 2100; time += 50) {
-        BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, time, 20, &config, &movement));
-        BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, time, 21, &config, &movement));
+        BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, time, 20, &config, &movement));
+        BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, time, 21, &config, &movement));
         BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.checkpointEntityNum, 21);
         BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.snapshot.serverTime, 1100);
         BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.releaseServerTime, 1600);
         if (time == 1600)
-            BOOST_CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(&h.state, time, &movement));
+            BOOST_CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(&h.state, time, &movement));
     }
     BOOST_CHECK(h.state.automaticCheckpoint.valid);
     BOOST_CHECK(!h.state.automaticCheckpoint.pending);
     // B remains in contact while A leaves for 251 ms, then re-enters.
     for (int time : {2200, 2300})
-        BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, time, 21, &config, &movement));
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 2351, 20, &config, &movement));
+        BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, time, 21, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2351, 20, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.checkpointEntityNum, 20);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.releaseServerTime, 2851);
     config.disabled = qtrue;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 2352, 22, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2352, 22, &config, &movement));
     config.disabled = qfalse;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 2353, 21, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2353, 21, &config, &movement));
     BOOST_CHECK(!h.state.automaticCheckpoint.valid);
     BOOST_CHECK(!h.state.automaticCheckpoint.pending);
     // A new run clears every brush's contact gap, including the overlapping ones.
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 2400, 0, 500, 0, 0));
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 2401, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2401, 20, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.releaseServerTime, 2901);
 }
 
@@ -1007,9 +1007,9 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_contact_table_rejects_invalid_ent
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 0, 0, 0, 0));
     flyingRespawnMovement_t movement = {};
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, MAX_GENTITIES - 1, &config, &movement));
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 1150, -1, &config, &movement));
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 1150, MAX_GENTITIES, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, MAX_GENTITIES - 1, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1150, -1, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1150, MAX_GENTITIES, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.checkpointEntityNum, MAX_GENTITIES - 1);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.snapshot.serverTime, 1100);
 }
@@ -1021,14 +1021,14 @@ BOOST_AUTO_TEST_CASE(flying_respawn_checkpoint_overlapping_replay_contacts_prese
     BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 0, 0, 0, 0));
     flyingRespawnMovement_t movement = {};
     flyingRespawnCheckpointConfig_t config = {};
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 20, &config, &movement));
-    BOOST_REQUIRE(G_FlyingRespawn_OnCheckpointTouch(&h.state, 1100, 21, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 20, &config, &movement));
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 21, &config, &movement));
     h.state.replay.active = qtrue;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 5000, 20, &config, &movement));
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 5000, 21, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 5000, 20, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 5000, 21, &config, &movement));
     h.state.replay.active = qfalse;
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 5050, 20, &config, &movement));
-    BOOST_CHECK(!G_FlyingRespawn_OnCheckpointTouch(&h.state, 5050, 21, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 5050, 20, &config, &movement));
+    BOOST_CHECK(!G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 5050, 21, &config, &movement));
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.checkpointEntityNum, 21);
     BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.snapshot.serverTime, 1100);
 }
@@ -1066,11 +1066,11 @@ BOOST_AUTO_TEST_CASE(flying_respawn_static_ack_validation_scope)
         flyingRespawnSnapshot_t contact = {};
         usercmd_t cmd = {};
         BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
-        BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2050, &contact));
+        BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2050, &contact));
         contact.movement.commandTime += 100;
         if (change == 1) ++contact.movement.forcePower;
         if (change == 2) ++contact.movement.checkpoints;
-        BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, 2200, &contact.movement, &cmd));
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &contact.movement, &cmd));
         BOOST_CHECK_EQUAL(h.state.mismatch, change != 0);
     }
     for (int diagnostic = 0; diagnostic < 2; ++diagnostic) {
@@ -1082,7 +1082,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_static_ack_validation_scope)
         while (G_FlyingRespawn_OverrideCmd(&h.state, deadline, &cmd)) {}
         flyingRespawnMovement_t actual = h.state.replay.expectedMovement;
         ++actual.commandTime;
-        BOOST_REQUIRE(G_FlyingRespawn_Advance(&h.state, deadline, &actual, &cmd));
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, deadline, &actual, &cmd));
         BOOST_CHECK(h.state.mismatch);
     }
 }
@@ -1210,7 +1210,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_pausable_deadline_contract)
     src.pmTime = 33;
     BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
     flyingRespawnSnapshot_t contact = {};
-    BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2050, &contact));
+    BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2050, &contact));
     BOOST_CHECK_EQUAL(contact.movement.commandTime, 2050);
     BOOST_CHECK_EQUAL(contact.movement.lastOnGround, 1950);
     BOOST_CHECK_EQUAL(contact.movement.jetPackDebReduce, 2250);
@@ -1292,7 +1292,7 @@ BOOST_AUTO_TEST_CASE(flying_respawn_pause_only_all_deadlines_contract)
         seed(source, value);
         BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
         flyingRespawnSnapshot_t contact = {};
-        BOOST_REQUIRE(G_FlyingRespawn_HandleSecondPress(&h.state, 2050, &contact));
+        BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2050, &contact));
         deadlines(contact.movement, value == 0 ? 0 : value == 1400 ? 2400 : INT_MAX);
         unchanged(contact.movement, 2050, 1950);
 

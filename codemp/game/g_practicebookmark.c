@@ -18,7 +18,7 @@ qboolean G_SavePosition(gentity_t *ent, qboolean announce)
 	/* No normal movement has selected its mode after noclip yet. Save this
 	 * exact pose without borrowing the old, discontinuous approach. */
 	if (ent->client->pers.flyingRespawn.historyNoclip && !ent->client->pers.flyingRespawn.replay.active)
-		G_FlyingRespawn_RecordHandoff(&ent->client->pers.flyingRespawn, level.time, NULL);
+		G_FlyingRespawn_StartHistorySegment(&ent->client->pers.flyingRespawn, level.time, NULL);
 	G_FlyingRespawn_CaptureMovement(ent, &movement);
 	if (!G_FlyingRespawn_CaptureManual(&ent->client->pers.flyingRespawn, level.time, &movement)) return qfalse;
 	saveWall = trap->Milliseconds();
