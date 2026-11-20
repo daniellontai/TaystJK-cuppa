@@ -48,13 +48,8 @@ void G_FlyingRespawn_InitClient(flyingRespawnState_t *state)
 	state->historyBoundaryBeforeMovement = qfalse;
 }
 
-static void FR_FreeHistory(flyingRespawnState_t *state)
+static void FR_ResetRollingHistory(flyingRespawnState_t *state)
 {
-	free(state->executionCommands);
-	free(state->movementStates);
-	state->executionCommands = NULL;
-	state->movementStates = NULL;
-	state->historyCapacity = 0;
 	state->stateHead = state->stateCount = 0;
 	state->executionHead = state->executionCount = 0;
 	state->stateDroppedThrough = INT_MIN;
@@ -62,6 +57,16 @@ static void FR_FreeHistory(flyingRespawnState_t *state)
 	state->historyContinuousSince = INT_MIN;
 	state->historyBoundaryBeforeMovement = qfalse;
 	state->historyGeneration++;
+}
+
+static void FR_FreeHistory(flyingRespawnState_t *state)
+{
+	free(state->executionCommands);
+	free(state->movementStates);
+	state->executionCommands = NULL;
+	state->movementStates = NULL;
+	state->historyCapacity = 0;
+	FR_ResetRollingHistory(state);
 	memset(&state->replay, 0, sizeof(state->replay));
 }
 
@@ -134,13 +139,7 @@ static void FR_ResetRun(flyingRespawnState_t *state, int serverTime)
 	state->respawnCount = 0;
 	memset(state->checkpointContactSeen, 0, sizeof(state->checkpointContactSeen));
 	state->runInvalid = state->mismatch = state->testReplayUsed = qfalse;
-	state->stateHead = state->stateCount = 0;
-	state->executionHead = state->executionCount = 0;
-	state->stateDroppedThrough = INT_MIN;
-	state->executionDroppedThrough = INT_MIN;
-	state->historyContinuousSince = INT_MIN;
-	state->historyBoundaryBeforeMovement = qfalse;
-	state->historyGeneration++;
+	FR_ResetRollingHistory(state);
 	G_FlyingRespawn_ResetSecondarySegment(state, serverTime, 0);
 }
 
@@ -619,11 +618,8 @@ static qboolean FR_MovementMatches(flyingRespawnReplay_t *replay, const flyingRe
 void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
 {
 	/* Replay handoff and external setup both break continuity with older poses. */
-	state->stateHead = state->stateCount = 0;
-	state->executionHead = state->executionCount = 0;
-	state->stateDroppedThrough = state->executionDroppedThrough = INT_MIN;
+	FR_ResetRollingHistory(state);
 	state->historyContinuousSince = time;
-	state->historyGeneration++;
 	if (movement) G_FlyingRespawn_RecordState(state, time, movement);
 	state->historyBoundaryBeforeMovement = qtrue;
 }
