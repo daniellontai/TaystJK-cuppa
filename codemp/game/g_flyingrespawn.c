@@ -336,14 +336,18 @@ static void FR_ShiftPausableDeadlines(flyingRespawnMovement_t *movement, int off
     movement->overheatRechargeDebReduce = G_FlyingRespawn_ShiftDeadline(movement->overheatRechargeDebReduce, offset);
 }
 
-static void FR_ShiftMovement(flyingRespawnMovement_t *movement, int offset)
+static void FR_RebaseMovementTimestamps(flyingRespawnMovement_t *movement, int offset)
+{
+    FR_ShiftPausableDeadlines(movement, offset);
+    movement->commandTime = FR_ShiftTime(movement->commandTime, offset);
+    if (movement->lastOnGround) movement->lastOnGround = FR_ShiftTime(movement->lastOnGround, offset);
+}
+
+static void FR_CanonicalizeMovementForComparison(flyingRespawnMovement_t *movement)
 {
     playerState_t ps;
     int jetPackDebReduce, jetPackDebRecharge, overheatRechargeDebReduce, savedJumpLevel;
     qboolean fjDidJump, jetPackOn;
-    FR_ShiftPausableDeadlines(movement, offset);
-    movement->commandTime = FR_ShiftTime(movement->commandTime, offset);
-    if (movement->lastOnGround) movement->lastOnGround = FR_ShiftTime(movement->lastOnGround, offset);
     jetPackDebReduce = movement->jetPackDebReduce;
     jetPackDebRecharge = movement->jetPackDebRecharge;
     overheatRechargeDebReduce = movement->overheatRechargeDebReduce;
@@ -406,7 +410,8 @@ qboolean G_FlyingRespawn_BeginTestReplay(flyingRespawnState_t *state, int server
 	state->replay.releaseServerTime = serverTime + serverTime - selection.snapshot.serverTime;
 	state->replay.expectedMovement = end->movement;
 	state->replay.syntheticContact = *end;
-	FR_ShiftMovement(&state->replay.expectedMovement, serverTime - selection.snapshot.serverTime);
+	FR_RebaseMovementTimestamps(&state->replay.expectedMovement, serverTime - selection.snapshot.serverTime);
+	FR_CanonicalizeMovementForComparison(&state->replay.expectedMovement);
 	state->replay.expectedSecondaryMs = G_FlyingRespawn_GetSecondaryElapsed(state, serverTime);
 	state->secondaryBaseMs = state->replay.expectedSecondaryMs;
 	state->secondaryRunning = qfalse;
@@ -454,7 +459,8 @@ qboolean G_FlyingRespawn_BeginCheckpointReplay(flyingRespawnState_t *state, int 
 	if (!enabled || state->replay.active || !capture->valid || capture->pending ||
         !FR_BeginCapturedReplay(state, capture, &capture->handoff, time)) return qfalse;
 	state->replay.expectedMovement = capture->handoff.movement;
-	FR_ShiftMovement(&state->replay.expectedMovement, time - capture->start.serverTime);
+	FR_RebaseMovementTimestamps(&state->replay.expectedMovement, time - capture->start.serverTime);
+	FR_CanonicalizeMovementForComparison(&state->replay.expectedMovement);
 	state->replay.expectedSecondaryMs = capture->secondaryElapsedMs;
 	state->secondaryBaseMs = capture->secondaryElapsedMs;
 	state->secondaryRunning = qfalse;
@@ -563,7 +569,8 @@ qboolean G_FlyingRespawn_HandleStandstillRespawn(flyingRespawnState_t *state, in
 	int remaining;
 	if (!contact || !replay->active || replay->manualReplay || replay->staticReplay) return qfalse;
 	*contact = replay->testReplay ? replay->syntheticContact : state->automaticCheckpoint.snapshot;
-	FR_ShiftMovement(&contact->movement, time - contact->serverTime);
+	FR_RebaseMovementTimestamps(&contact->movement, time - contact->serverTime);
+	FR_CanonicalizeMovementForComparison(&contact->movement);
 	/* Force cannot run while held. Keep each source timer's remaining interval
 	 * relative to GO, rather than letting the static waiting period expire it. */
 	remaining = replay->releaseServerTime > time ? replay->releaseServerTime - time : 0;
@@ -604,8 +611,8 @@ static qboolean FR_MovementMatches(flyingRespawnReplay_t *replay, const flyingRe
 	if (!isfinite(originError) || !isfinite(velocityError) || originError > 0.125f || velocityError > 0.125f) matches = qfalse;
 	/* ReadMovement zeroes padding. Compare named groups through canonical player state
 	 * serialization so callers' struct padding cannot affect validation. */
-	FR_ShiftMovement(&a, 0);
-	FR_ShiftMovement(&expected, 0);
+	FR_CanonicalizeMovementForComparison(&a);
+	FR_CanonicalizeMovementForComparison(&expected);
 	return matches && memcmp(&a, &expected, sizeof(a)) == 0;
 }
 

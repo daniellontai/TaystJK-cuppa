@@ -5960,9 +5960,8 @@ void G_FlyingRespawn_CaptureMovement(gentity_t *ent, flyingRespawnMovement_t *mo
 	movement->jetPackOn = ent->client->jetPackOn;
 }
 
-void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot, int timeOffset)
+static void FlyingRespawnRestorePlayerState(gclient_t *client, const flyingRespawnSnapshot_t *snapshot, int timeOffset)
 {
-	gclient_t *client = ent->client;
 	G_FlyingRespawn_WriteMovement(&client->ps, &snapshot->movement, timeOffset);
 	client->jetPackDebReduce = G_FlyingRespawn_ShiftDeadline(snapshot->movement.jetPackDebReduce, timeOffset);
 	client->jetPackDebRecharge = G_FlyingRespawn_ShiftDeadline(snapshot->movement.jetPackDebRecharge, timeOffset);
@@ -5976,11 +5975,22 @@ void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot
 	/* Force limits remain owned by practice/maxforce, as with the old respos command. */
 	if (client->ps.fd.forcePower > client->ps.fd.forcePowerMax)
 		client->ps.fd.forcePower = client->ps.fd.forcePowerMax;
+}
+
+static void FlyingRespawnApplyRestoredEntityState(gentity_t *ent)
+{
+	gclient_t *client = ent->client;
 	client->ps.eFlags ^= EF_TELEPORT_BIT;
 	VectorCopy(client->ps.origin, ent->r.currentOrigin);
 	VectorCopy(client->ps.origin, client->oldOrigin);
 	client->oldFlags = client->ps.eFlags;
 	trap->LinkEntity((sharedEntity_t *)ent);
+}
+
+void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot, int timeOffset)
+{
+	FlyingRespawnRestorePlayerState(ent->client, snapshot, timeOffset);
+	FlyingRespawnApplyRestoredEntityState(ent);
 }
 
 static void FlyingRespawnCountdown(gentity_t *ent);
