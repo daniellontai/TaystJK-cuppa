@@ -1931,9 +1931,10 @@ void ClientEndFrame			( gentity_t *ent );
 void G_RunClient			( gentity_t *ent );
 void G_FlyingRespawn_CaptureMovement(gentity_t *ent, flyingRespawnMovement_t *movement);
 void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot, int timeOffset);
-qboolean G_FlyingRespawn_StartManualReplay(gentity_t *ent);
-qboolean G_FlyingRespawn_StartCheckpointReplay(gentity_t *ent);
-qboolean G_FlyingRespawn_StartTestReplay(gentity_t *ent, int durationMs);
+/* Replay command handlers: each may reject, begin playback, or handle a second press. */
+qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent);
+qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent);
+qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs);
 
 //
 // g_team.c

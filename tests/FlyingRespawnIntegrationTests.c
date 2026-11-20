@@ -310,7 +310,7 @@ static void StaticTribesServerFrames(void)
     CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
     level.time = 2050;
-    CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+    CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
     for (frame = 2100; frame < 2500; frame += 50)
         G_RunFrame(frame);
     CHECK(player->client->ps.fd.forcePower == 80);
@@ -370,14 +370,14 @@ static void StaticCommandAcknowledgment(void)
         frozenCommand = state->automaticCheckpoint.commands[0];
         CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
         level.time = 2050;
-        CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
         deadline = state->replay.releaseServerTime;
         secondary = G_FlyingRespawn_GetSecondaryElapsed(state, level.time);
         count = state->respawnCount;
         frozen = state->automaticCheckpoint;
         G_FlyingRespawn_CaptureMovement(player, &held);
         CHECK(held.velocity[0] == 0 && held.velocity[1] == 0 && held.velocity[2] == 0);
-        CHECK(!G_FlyingRespawn_StartCheckpointReplay(player));
+        CHECK(!G_FlyingRespawn_HandleCheckpointRespawn(player));
         for (int i = 0; i < 600; ++i) {
             level.time = 2060 + i * 9;
             live.serverTime = level.time;
@@ -440,7 +440,7 @@ static void StaticAcknowledgmentCancellation(void)
         CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
         CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
         level.time = 2050;
-        CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
         live.serverTime = 2100;
         level.time = 2100;
         ClientThink(0, &live);
@@ -470,7 +470,7 @@ static void StaticServerFrameTimeout(void)
     CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
     CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 100000, qtrue));
     level.time = 100050;
-    CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+    CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
     CHECK(player->client->pers.cmd.serverTime == 100050);
     /* A zero timestamp already proves the regression; avoid entering unrelated
      * spectator spawn/teardown in that known-broken pre-fix state. */
@@ -661,7 +661,7 @@ static void MovementResources(void)
         ps->fd.forceRageRecoveryTime = 0;
         level.time = 2000;
         g_enableFlyingRespawn.integer = 1;
-        CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
         CHECK(ps->stats[STAT_DASHTIME] == 701);
         CHECK(ps->stats[STAT_WJTIME] == 302);
         CHECK(ps->stats[STAT_JUMPTIME] == 203);
@@ -726,7 +726,7 @@ static void StaticJetpackResources(void)
         CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1700, &movement));
         CHECK(G_FlyingRespawn_BeginCheckpointReplay(state, 2000, qtrue));
         level.time = 2050;
-        CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
         for (int frame = 2100; frame < 2500; frame += 50) G_RunFrame(frame);
         CHECK(player->client->ps.jetpackFuel == 37);
         CHECK(player->client->ps.fd.forcePower == 80);
@@ -834,7 +834,7 @@ static void ProgressCountdown(void)
     player->client->ps.saberHolstered = 2;
     level.time = 4000;
     g_enableFlyingRespawn.integer = 1;
-    CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+    CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
     CHECK(player->client->ps.weapon == WP_SABER);
     CHECK(player->client->ps.weaponstate == WEAPON_FIRING);
     CHECK(player->client->ps.weaponTime == 321);
@@ -845,7 +845,7 @@ static void ProgressCountdown(void)
     CHECK(player->client->ps.saberHolstered == 0);
     CHECK(commandsSent == 1 && !strcmp(sent[0].text, "cp \"^33\""));
     level.time = 4500;
-    CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+    CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
     CHECK(commandsSent == 2 && !strcmp(sent[1].text, "cp \"^32\""));
     level.time = 5000;
     live.serverTime = 5000;
@@ -1002,7 +1002,7 @@ static void ReplayRejectedBeginAndConfiguration(void)
     player->client->pers.practice = qfalse;
     startTime = player->client->pers.stats.startTime;
     level.time = 2000;
-    CHECK(!G_FlyingRespawn_StartManualReplay(player));
+    CHECK(!G_FlyingRespawn_HandleRespos(player));
     CHECK(!G_FlyingRespawn_Configure(state, -1, 0, 0));
     CHECK(!(player->client->ps.eFlags & EF_FLYING_RESPAWN));
     CHECK(!state->replay.active);
@@ -1013,11 +1013,11 @@ static void ReplayRejectedBeginAndConfiguration(void)
     CHECK(state->manualSave.commandCount == 1);
     CHECK(!memcmp(&state->manualSave.commands[0], &frozen, sizeof(frozen)));
     player->client->pers.practice = qtrue;
-    CHECK(G_FlyingRespawn_StartManualReplay(player));
+    CHECK(G_FlyingRespawn_HandleRespos(player));
     CHECK(state->replay.active);
     CHECK(player->client->ps.eFlags & EF_FLYING_RESPAWN);
     level.time = 2050;
-    CHECK(G_FlyingRespawn_StartManualReplay(player));
+    CHECK(G_FlyingRespawn_HandleRespos(player));
     CHECK(!state->replay.active);
     CHECK(!memcmp(&state->manualSave.commands[0], &frozen, sizeof(frozen)));
     G_FlyingRespawn_FreeClient(state);
@@ -1167,7 +1167,7 @@ static void PracticeBookmarkTransaction(void)
         player->client->pers.stats.checkpoints = 19;
         player->client->pers.practice = qfalse;
         player->client->pers.stats.startTime = 12345;
-        CHECK(!G_FlyingRespawn_StartManualReplay(player));
+        CHECK(!G_FlyingRespawn_HandleRespos(player));
         CHECK(player->client->pers.stats.startTime == 12345);
         CHECK(state->automaticCheckpoint.valid);
         player->client->pers.practice = qtrue;
@@ -1718,10 +1718,10 @@ static void SetupTestReplayWaitsForEndpoint(void)
     level.time = 1050;
     RunCommandWithArg("launch", "1500");
     MomentumStep(1050, 0, 0);
-    CHECK(!G_FlyingRespawn_StartTestReplay(player, 0));
+    CHECK(!G_FlyingRespawn_HandleTestReplay(player, 0));
     CHECK(!state->replay.active && !state->testReplayUsed && !state->runInvalid);
     MomentumStep(1100, 0, 0);
-    CHECK(G_FlyingRespawn_StartTestReplay(player, 50));
+    CHECK(G_FlyingRespawn_HandleTestReplay(player, 50));
     MomentumStep(1150, 0, 0);
     CHECK(!state->replay.active);
     CHECK(!state->mismatch);
@@ -1788,10 +1788,10 @@ static void NoclipCancellationView(void)
         CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1600, &movement));
         level.time = 2000;
         if (mode == 0) RunCommand("respos");
-        else if (mode == 3) CHECK(G_FlyingRespawn_StartTestReplay(player, 100));
+        else if (mode == 3) CHECK(G_FlyingRespawn_HandleTestReplay(player, 100));
         else {
-            CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
-            if (mode == 2) CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+            CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
+            if (mode == 2) CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
         }
         CHECK(state->replay.active);
         g_synchronousClients.integer = sync;
@@ -2315,10 +2315,10 @@ static void SavePointOccupancyReplayMatrix(void)
         level.time = 2000;
         if (mode == 3) {
             g_flyingRespawnTestMode.integer = 1;
-            CHECK(G_FlyingRespawn_StartTestReplay(player, 100));
+            CHECK(G_FlyingRespawn_HandleTestReplay(player, 100));
         } else {
             g_enableFlyingRespawn.integer = 1;
-            CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+            CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
         }
         if (mode < 2) {
             player->client->ps.origin[0] = mode ? 100 : 0;
@@ -2450,7 +2450,7 @@ static void ReplaySettingCommandResets(void)
             CHECK(G_FlyingRespawn_OnCheckpointTouch(state, 1100, 20, &config, &movement));
             CHECK(G_FlyingRespawn_CaptureAutomaticHandoff(state, 1600, &movement));
             level.time = 2000;
-            if (replay) { g_enableFlyingRespawn.integer = 1; CHECK(G_FlyingRespawn_StartCheckpointReplay(player)); }
+            if (replay) { g_enableFlyingRespawn.integer = 1; CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player)); }
             if (replay == 2) {
                 gentity_t *checkpoint = &g_entities[20];
                 checkpoint->s.number = 20;
@@ -2501,12 +2501,12 @@ static void ReplayJumpContextModes(void)
             player->client->savedJumpLevel = saved ? 0 : 2;
             level.time = 2000;
             if (mode < 2) RunCommand("respos");
-            else if (mode == 4) { g_flyingRespawnTestMode.integer = 1; CHECK(G_FlyingRespawn_StartTestReplay(player, 100)); }
-            else { g_enableFlyingRespawn.integer = 1; CHECK(G_FlyingRespawn_StartCheckpointReplay(player)); }
+            else if (mode == 4) { g_flyingRespawnTestMode.integer = 1; CHECK(G_FlyingRespawn_HandleTestReplay(player, 100)); }
+            else { g_enableFlyingRespawn.integer = 1; CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player)); }
             CHECK(player->client->ps.fd.forcePowerLevel[FP_LEVITATION] == 1);
             CHECK(player->client->savedJumpLevel == (saved ? 2 : 0));
             if (mode == 1) { level.time = 2050; RunCommand("respos"); }
-            if (mode == 3) { level.time = 2050; CHECK(G_FlyingRespawn_StartCheckpointReplay(player)); }
+            if (mode == 3) { level.time = 2050; CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player)); }
             if (mode == 2) {
                 gentity_t *checkpoint = &g_entities[20];
                 checkpoint->s.number = 20;
@@ -2846,11 +2846,11 @@ static void CheckpointAmmoRestoration(void)
             player->client->ps.ammo[AMMO_DETPACK] = 0;
             g_enableFlyingRespawn.integer = 1;
             level.time = 2000;
-            CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+            CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
             CHECK(player->client->ps.ammo[AMMO_DETPACK] == 1);
             if (skip) {
                 level.time = 2050;
-                CHECK(G_FlyingRespawn_StartCheckpointReplay(player));
+                CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
                 CHECK(player->client->ps.ammo[AMMO_DETPACK] == 1);
             } else if (positive) {
                 /* The recorded handoff has already spent the charge. */

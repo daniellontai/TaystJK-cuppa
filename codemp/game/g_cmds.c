@@ -7359,7 +7359,7 @@ static void Cmd_Respawn_f(gentity_t *ent)
 		trap->SendServerCommand(ent - g_entities, "print \"Checkpoint replay is not ready yet.\n\"");
 		return;
 	}
-	if (!G_FlyingRespawn_StartCheckpointReplay(ent))
+	if (!G_FlyingRespawn_HandleCheckpointRespawn(ent))
 		trap->SendServerCommand(ent - g_entities, "print \"No checkpoint replay is available.\n\"");
 }
 
@@ -7377,7 +7377,7 @@ static void Cmd_Replaytest_f(gentity_t *ent)
 		trap->SendServerCommand(ent - g_entities, "print \"Usage: replaytest <milliseconds: 0-30000>\n\"");
 		return;
 	}
-	if (!G_FlyingRespawn_StartTestReplay(ent, (int)duration))
+	if (!G_FlyingRespawn_HandleTestReplay(ent, (int)duration))
 		trap->SendServerCommand(ent - g_entities, "print \"Replay test unavailable: wait for enough recorded history.\n\"");
 }
 
@@ -7396,7 +7396,7 @@ static void Cmd_Respos_f(gentity_t *ent)
 		trap->SendServerCommand(ent - g_entities, "print \"Cannot restore position: none saved.\n\"");
 		return;
 	}
-	G_FlyingRespawn_StartManualReplay(ent);
+	G_FlyingRespawn_HandleRespos(ent);
 }
 
 static void Cmd_MaxForce_f(gentity_t *ent)

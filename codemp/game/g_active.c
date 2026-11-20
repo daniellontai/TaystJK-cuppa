@@ -6027,7 +6027,7 @@ static void FlyingRespawnInstallReplay(gentity_t *ent)
 		level.time - state->replay.selection.snapshot.serverTime);
 }
 
-qboolean G_FlyingRespawn_StartManualReplay(gentity_t *ent)
+qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent)
 {
 	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 	if (state->replay.active) {
@@ -6059,7 +6059,7 @@ static void FlyingRespawnCountdown(gentity_t *ent)
 	}
 }
 
-qboolean G_FlyingRespawn_StartCheckpointReplay(gentity_t *ent)
+qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent)
 {
 	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 	flyingRespawnSnapshot_t contact;
@@ -6079,7 +6079,7 @@ qboolean G_FlyingRespawn_StartCheckpointReplay(gentity_t *ent)
 	return qtrue;
 }
 
-qboolean G_FlyingRespawn_StartTestReplay(gentity_t *ent, int durationMs)
+qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs)
 {
 	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 	if (g_flyingRespawnTestMode.integer != 1 || !G_FlyingRespawn_BeginTestReplay(state, level.time, durationMs)) return qfalse;
