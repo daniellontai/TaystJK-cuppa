@@ -57,6 +57,8 @@ static void LinkEntity(sharedEntity_t *entity) { (void)entity; }
 static void Noop(void) {}
 static void UpdateCvar(vmCvar_t *cvar) { (void)cvar; }
 static void SetCvar(const char *name, const char *value) { (void)name; (void)value; }
+static void GetConfigstring(int num, char *buffer, int size) { (void)num; if (size) buffer[0] = 0; }
+static void SetConfigstring(int num, const char *string) { (void)num; (void)string; }
 static qboolean Maintain(int entity) { (void)entity; return qtrue; }
 static void Usercmd(int client, usercmd_t *cmd) { (void)client; memset(cmd, 0, sizeof(*cmd)); }
 static qboolean Contact(const vec3_t mins, const vec3_t maxs, const sharedEntity_t *entity, int capsule)
@@ -106,6 +108,8 @@ static gentity_t *Player(void)
     imports.EntityContact = Contact;
     imports.Cvar_Update = UpdateCvar;
     imports.Cvar_Set = SetCvar;
+    imports.GetConfigstring = GetConfigstring;
+    imports.SetConfigstring = SetConfigstring;
     imports.ROFF_UpdateEntities = Noop;
     imports.ICARUS_MaintainTaskManager = Maintain;
     imports.GetUsercmd = Usercmd;
@@ -2996,11 +3000,144 @@ static void EarlyCheckpointAfterTimerStart(void)
     g_enableFlyingRespawn.integer = oldEnable;
 }
 
+extern void Use_target_restrict_on(gentity_t *trigger, gentity_t *other, gentity_t *player);
+extern void Use_target_restrict_off(gentity_t *trigger, gentity_t *other, gentity_t *player);
+
+static void RestrictHasteAndPowerupRestoration(void)
+{
+    int oldRewind = g_flyingRespawnRewindMs.integer;
+    int oldEnable = g_enableFlyingRespawn.integer;
+
+    /* Checkpoint captured in normal state restores after post-checkpoint target_restrict mutations. */
+    {
+        gentity_t *player = Player(), *restrictEnt = &g_entities[30];
+        flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+        flyingRespawnMovement_t movement;
+        flyingRespawnCheckpointConfig_t config = {0};
+        usercmd_t cmd = {0};
+        player->client->ps.stats[STAT_HOLDABLE_ITEMS] = (1 << HI_BINOCULARS);
+        player->client->ps.powerups[PW_FORCE_BOON] = 5000;
+        CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 100, 0, 0, 100));
+        G_FlyingRespawn_CaptureMovement(player, &movement);
+        G_FlyingRespawn_RecordState(state, 1000, &movement);
+        cmd.serverTime = 1100;
+        G_FlyingRespawn_RecordExecutionCmd(state, 1100, &cmd);
+        G_FlyingRespawn_CaptureMovement(player, &movement);
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+
+        restrictEnt->inuse = qtrue;
+        restrictEnt->spawnflags = RESTRICT_FLAG_HASTE | RESTRICT_FLAG_YSAL | RESTRICT_FLAG_SUPERJUMP | RESTRICT_FLAG_MOVESTYLE;
+        restrictEnt->count = MV_JETPACK;
+        Use_target_restrict_on(restrictEnt, player, player);
+        CHECK(player->client->pers.haste);
+        CHECK(player->client->ps.powerups[PW_YSALAMIRI] == INT_MAX);
+        CHECK((player->client->ps.stats[STAT_RESTRICTIONS] & JAPRO_RESTRICT_SUPERJUMP) != 0);
+        CHECK((player->client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)) != 0);
+
+        g_enableFlyingRespawn.integer = 1;
+        level.time = 2000;
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
+        CHECK(!player->client->pers.haste);
+        CHECK(player->client->ps.stats[STAT_RESTRICTIONS] == 0);
+        CHECK(player->client->ps.powerups[PW_YSALAMIRI] == 0);
+        CHECK(player->client->ps.powerups[PW_FORCE_BOON] == 6000);
+        CHECK(player->client->ps.stats[STAT_HOLDABLE_ITEMS] == (1 << HI_BINOCULARS));
+        G_FlyingRespawn_FreeClient(state);
+    }
+
+    /* Reverse: checkpoint captured with haste/bhop/ysal(INT_MAX)/jetpack restores and validates cleanly. */
+    {
+        gentity_t *player = Player(), *restrictEnt = &g_entities[30], *checkpoint = &g_entities[20];
+        flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+        flyingRespawnMovement_t movement;
+        flyingRespawnCheckpointConfig_t config = {0};
+        usercmd_t cmd = {0};
+        player->client->pers.haste = qtrue;
+        player->client->ps.stats[STAT_RESTRICTIONS] = JAPRO_RESTRICT_BHOP;
+        player->client->ps.powerups[PW_YSALAMIRI] = INT_MAX;
+        player->client->ps.stats[STAT_HOLDABLE_ITEMS] = (1 << HI_BINOCULARS) | (1 << HI_JETPACK);
+        player->client->sess.movementStyle = MV_JETPACK;
+        player->client->ps.stats[STAT_MOVEMENTSTYLE] = MV_JETPACK;
+        CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 0, 0, 0));
+        G_FlyingRespawn_CaptureMovement(player, &movement);
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+
+        restrictEnt->inuse = qtrue;
+        restrictEnt->spawnflags = RESTRICT_FLAG_DISABLE;
+        Use_target_restrict_off(restrictEnt, player, player);
+        restrictEnt->spawnflags = RESTRICT_FLAG_HASTE | RESTRICT_FLAG_YSAL;
+        Use_target_restrict_off(restrictEnt, player, player);
+        restrictEnt->spawnflags = RESTRICT_FLAG_MOVESTYLE;
+        restrictEnt->count = MV_JKA;
+        Use_target_restrict_on(restrictEnt, player, player);
+        CHECK(!player->client->pers.haste);
+        CHECK(player->client->ps.stats[STAT_RESTRICTIONS] == 0);
+        CHECK(player->client->ps.powerups[PW_YSALAMIRI] == 0);
+        CHECK((player->client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)) == 0);
+
+        g_enableFlyingRespawn.integer = 1;
+        level.time = 2000;
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
+        CHECK(player->client->pers.haste);
+        CHECK(player->client->ps.stats[STAT_RESTRICTIONS] == JAPRO_RESTRICT_BHOP);
+        CHECK(player->client->ps.powerups[PW_YSALAMIRI] == INT_MAX);
+        CHECK(player->client->ps.stats[STAT_HOLDABLE_ITEMS] == ((1 << HI_BINOCULARS) | (1 << HI_JETPACK)));
+
+        checkpoint->inuse = qtrue;
+        checkpoint->s.number = 20;
+        TimerCheckpoint(checkpoint, player, NULL);
+        player->client->pers.connected = CON_CONNECTING;
+        level.time = state->replay.releaseServerTime + 50;
+        cmd.serverTime = level.time;
+        ClientThink(0, &cmd);
+        CHECK(!state->replay.active);
+        CHECK(state->replay.mismatchCount == 0);
+        G_FlyingRespawn_FreeClient(state);
+    }
+
+    /* Manual /savepos + /respos restores haste, restrictions, INT_MAX ysalamiri, and HI_JETPACK. */
+    {
+        gentity_t *player = Player(), *restrictEnt = &g_entities[30];
+        flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+        player->client->pers.practice = qtrue;
+        player->client->pers.haste = qtrue;
+        player->client->ps.stats[STAT_RESTRICTIONS] = JAPRO_RESTRICT_SUPERJUMP | JAPRO_RESTRICT_CROUCHJUMP;
+        player->client->ps.powerups[PW_YSALAMIRI] = INT_MAX;
+        player->client->ps.stats[STAT_HOLDABLE_ITEMS] = (1 << HI_BINOCULARS) | (1 << HI_JETPACK);
+        g_flyingRespawnRewindMs.integer = 0;
+        level.time = 1000;
+        RunCommand("savepos");
+        CHECK(state->manualSave.valid);
+
+        restrictEnt->inuse = qtrue;
+        restrictEnt->spawnflags = RESTRICT_FLAG_HASTE | RESTRICT_FLAG_YSAL | RESTRICT_FLAG_SUPERJUMP | RESTRICT_FLAG_CROUCHJUMP;
+        Use_target_restrict_off(restrictEnt, player, player);
+        restrictEnt->spawnflags = RESTRICT_FLAG_MOVESTYLE;
+        restrictEnt->count = MV_JKA;
+        Use_target_restrict_on(restrictEnt, player, player);
+        CHECK(!player->client->pers.haste);
+        CHECK(player->client->ps.stats[STAT_RESTRICTIONS] == 0);
+        CHECK(player->client->ps.powerups[PW_YSALAMIRI] == 0);
+        CHECK((player->client->ps.stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)) == 0);
+
+        level.time = 2000;
+        CHECK(G_FlyingRespawn_HandleRespos(player));
+        CHECK(player->client->pers.haste);
+        CHECK(player->client->ps.stats[STAT_RESTRICTIONS] == (JAPRO_RESTRICT_SUPERJUMP | JAPRO_RESTRICT_CROUCHJUMP));
+        CHECK(player->client->ps.powerups[PW_YSALAMIRI] == INT_MAX);
+        CHECK(player->client->ps.stats[STAT_HOLDABLE_ITEMS] == ((1 << HI_BINOCULARS) | (1 << HI_JETPACK)));
+        G_FlyingRespawn_FreeClient(state);
+    }
+
+    g_flyingRespawnRewindMs.integer = oldRewind;
+    g_enableFlyingRespawn.integer = oldEnable;
+}
+
 typedef struct { const char *name; void (*run)(void); int finish; } IntegrationCase;
 #define CASE(name, finish) { #name, name, finish }
 static const IntegrationCase cases[] = {
     CASE(SavedAmmoRestoration, 0), CASE(CheckpointAmmoRestoration, 0),
-    CASE(EarlyCheckpointAfterTimerStart, 0),
+    CASE(EarlyCheckpointAfterTimerStart, 0), CASE(RestrictHasteAndPowerupRestoration, 0),
     CASE(RespawnSchemaHistorical, 0), CASE(RespawnSchemaExisting, 0), CASE(RespawnSchemaError, 0),
     CASE(SynchronousReceiptsCoalesce, 0), CASE(ManualSkipDeadlines, 0), CASE(ReplayRejectedBeginAndConfiguration, 0), CASE(ManualReleaseTimer, 0), CASE(PracticeBookmarkTransaction, 0), CASE(ManualReleaseHistory, 0),
     CASE(SavePointReplacementAtomic, 0), CASE(SavePointDefinitionNoclip, 0), CASE(ManualLiveClockQueue, 0), CASE(ManualTimerEntryAlignment, 0), CASE(ManualSetupMomentum, 0), CASE(ManualSetupSameTickBoundary, 0), CASE(NoclipImmediateBookmark, 0), CASE(SetupSameTickExecution, 0), CASE(SetupPreservesOwnersAndWindow, 0), CASE(LaunchRejectedDuringReplay, 0), CASE(SetupTestReplayWaitsForEndpoint, 0), CASE(NoclipCancelsReplayWithoutGo, 0), CASE(NoclipCancellationView, 0), CASE(NoclipSpaceMomentum, 0), CASE(NoclipCancelThenExitBoundary, 0), CASE(SavepointFeedback, 0), CASE(SavedRankedRunCompletesInPractice, 0), CASE(LaunchSaveClock, 0), CASE(SavePointReplayPreservesBookmark, 0),

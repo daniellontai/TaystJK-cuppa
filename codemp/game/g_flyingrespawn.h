@@ -31,9 +31,10 @@ typedef struct {
 	float speed;
 	vec3_t moveDir;
 	int checkpoints, courseID;
+	int restrictions, ysalamiriPowerup, forceBoonPowerup;
 	int jetPackDebReduce; /* Client-owned absolute Tribes Force-drain deadline. */
 	int jetPackDebRecharge, overheatRechargeDebReduce;
-	qboolean fjDidJump, jetPackOn;
+	qboolean fjDidJump, jetPackOn, jetpackItem, persHaste;
 } flyingRespawnMovement_t;
 
 typedef struct {

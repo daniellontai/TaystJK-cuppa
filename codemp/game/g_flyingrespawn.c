@@ -319,6 +319,12 @@ static qboolean FR_GetSelectedCmd(const flyingRespawnState_t *state, const flyin
 	return qtrue;
 }
 
+static int FR_ShiftPowerupDeadline(int deadline, int offset)
+{
+	if (deadline <= 0 || deadline == INT_MAX) return deadline;
+	return G_FlyingRespawn_ShiftDeadline(deadline, offset);
+}
+
 static void FR_ShiftPausableDeadlines(flyingRespawnMovement_t *movement, int offset)
 {
     int i;
@@ -330,6 +336,8 @@ static void FR_ShiftPausableDeadlines(flyingRespawnMovement_t *movement, int off
     movement->forceJumpAddTime = G_FlyingRespawn_ShiftDeadline(movement->forceJumpAddTime, offset);
     movement->forceRageRecoveryTime = G_FlyingRespawn_ShiftDeadline(movement->forceRageRecoveryTime, offset);
     movement->groundTime = G_FlyingRespawn_ShiftDeadline(movement->groundTime, offset);
+    movement->ysalamiriPowerup = FR_ShiftPowerupDeadline(movement->ysalamiriPowerup, offset);
+    movement->forceBoonPowerup = FR_ShiftPowerupDeadline(movement->forceBoonPowerup, offset);
     movement->jetPackDebReduce = G_FlyingRespawn_ShiftDeadline(movement->jetPackDebReduce, offset);
     movement->jetPackDebRecharge = G_FlyingRespawn_ShiftDeadline(movement->jetPackDebRecharge, offset);
     movement->overheatRechargeDebReduce = G_FlyingRespawn_ShiftDeadline(movement->overheatRechargeDebReduce, offset);
@@ -346,12 +354,12 @@ static void FR_CanonicalizeMovementForComparison(flyingRespawnMovement_t *moveme
 {
     playerState_t ps;
     int jetPackDebReduce, jetPackDebRecharge, overheatRechargeDebReduce, savedJumpLevel;
-    qboolean fjDidJump, jetPackOn;
+    qboolean fjDidJump, jetPackOn, persHaste;
     jetPackDebReduce = movement->jetPackDebReduce;
     jetPackDebRecharge = movement->jetPackDebRecharge;
     overheatRechargeDebReduce = movement->overheatRechargeDebReduce;
     savedJumpLevel = movement->savedJumpLevel;
-    fjDidJump = movement->fjDidJump; jetPackOn = movement->jetPackOn;
+    fjDidJump = movement->fjDidJump; jetPackOn = movement->jetPackOn; persHaste = movement->persHaste;
     memset(&ps, 0, sizeof(ps));
     G_FlyingRespawn_WriteMovement(&ps, movement, 0);
     G_FlyingRespawn_ReadMovement(movement, &ps, movement->movementStyle, movement->checkpoints, movement->courseID);
@@ -359,7 +367,7 @@ static void FR_CanonicalizeMovementForComparison(flyingRespawnMovement_t *moveme
     movement->jetPackDebRecharge = jetPackDebRecharge;
     movement->overheatRechargeDebReduce = overheatRechargeDebReduce;
     movement->savedJumpLevel = savedJumpLevel;
-    movement->fjDidJump = fjDidJump; movement->jetPackOn = jetPackOn;
+    movement->fjDidJump = fjDidJump; movement->jetPackOn = jetPackOn; movement->persHaste = persHaste;
 }
 
 int G_FlyingRespawn_ShiftDeadline(int deadline, int offset)
@@ -710,6 +718,10 @@ void G_FlyingRespawn_ReadMovement(flyingRespawnMovement_t *m, const playerState_
 	m->jumpTime = ps->stats[STAT_JUMPTIME];
 	m->jetpackFuel = ps->jetpackFuel;
 	m->jetpackFlags = ps->eFlags & (EF_JETPACK | EF_JETPACK_ACTIVE | EF_JETPACK_FLAMING);
+	m->jetpackItem = (ps->stats[STAT_HOLDABLE_ITEMS] & (1 << HI_JETPACK)) ? qtrue : qfalse;
+	m->restrictions = ps->stats[STAT_RESTRICTIONS];
+	m->ysalamiriPowerup = ps->powerups[PW_YSALAMIRI];
+	m->forceBoonPowerup = ps->powerups[PW_FORCE_BOON];
 	m->legsAnim = ps->legsAnim;
 	m->legsTimer = ps->legsTimer;
 	m->torsoAnim = ps->torsoAnim;
@@ -771,6 +783,11 @@ void G_FlyingRespawn_WriteMovement(playerState_t *ps, const flyingRespawnMovemen
 	ps->stats[STAT_JUMPTIME] = m->jumpTime;
 	ps->jetpackFuel = m->jetpackFuel;
 	ps->eFlags = (ps->eFlags & ~(EF_JETPACK | EF_JETPACK_ACTIVE | EF_JETPACK_FLAMING)) | m->jetpackFlags;
+	if (m->jetpackItem) ps->stats[STAT_HOLDABLE_ITEMS] |= (1 << HI_JETPACK);
+	else ps->stats[STAT_HOLDABLE_ITEMS] &= ~(1 << HI_JETPACK);
+	ps->stats[STAT_RESTRICTIONS] = m->restrictions;
+	ps->powerups[PW_YSALAMIRI] = m->ysalamiriPowerup;
+	ps->powerups[PW_FORCE_BOON] = m->forceBoonPowerup;
 	ps->legsAnim = m->legsAnim;
 	ps->legsTimer = m->legsTimer;
 	ps->torsoAnim = m->torsoAnim;

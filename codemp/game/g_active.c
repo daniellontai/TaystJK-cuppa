@@ -5958,6 +5958,7 @@ void G_FlyingRespawn_CaptureMovement(gentity_t *ent, flyingRespawnMovement_t *mo
 	movement->savedJumpLevel = ent->client->savedJumpLevel;
 	movement->fjDidJump = ent->client->fjDidJump;
 	movement->jetPackOn = ent->client->jetPackOn;
+	movement->persHaste = ent->client->pers.haste;
 }
 
 static void FlyingRespawnRestorePlayerState(gclient_t *client, const flyingRespawnSnapshot_t *snapshot, int timeOffset)
@@ -5969,6 +5970,7 @@ static void FlyingRespawnRestorePlayerState(gclient_t *client, const flyingRespa
 	client->savedJumpLevel = snapshot->movement.savedJumpLevel;
 	client->fjDidJump = snapshot->movement.fjDidJump;
 	client->jetPackOn = snapshot->movement.jetPackOn;
+	client->pers.haste = snapshot->movement.persHaste;
 	client->sess.movementStyle = snapshot->movement.movementStyle;
 	client->pers.stats.checkpoints = snapshot->movement.checkpoints;
 	client->pers.stats.courseID = snapshot->movement.courseID;

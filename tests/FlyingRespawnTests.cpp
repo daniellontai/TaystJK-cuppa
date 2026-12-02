@@ -1,4 +1,5 @@
 #include "g_flyingrespawn.h"
+#include "bg_public.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -1392,4 +1393,84 @@ BOOST_AUTO_TEST_CASE(flying_respawn_start_boundary_shortens_early_checkpoint)
     G_FlyingRespawn_SeedStartBoundary(&empty.state, 2200, &preMove, qfalse);
     BOOST_CHECK_EQUAL(empty.state.stateCount, 0);
     BOOST_CHECK_EQUAL(empty.state.historyContinuousSince, INT_MIN);
+}
+
+// Catches missing restriction/haste/powerup capture, HI_JETPACK masking clobbering other holdables,
+// or INT_MAX infinite powerup sentinels being corrupted by deadline shifting.
+BOOST_AUTO_TEST_CASE(flying_respawn_restrictions_haste_and_powerups_contract)
+{
+    const int kUnrelatedHoldables = (1 << HI_BINOCULARS) | (1 << HI_CLOAK);
+
+    // Round-trip STAT_RESTRICTIONS, HI_JETPACK bit mask, PW_YSALAMIRI, and PW_FORCE_BOON.
+    for (int withJetpack = 0; withJetpack < 2; ++withJetpack) {
+        playerState_t src = {}, dst = {};
+        flyingRespawnMovement_t m = {};
+        src.stats[STAT_RESTRICTIONS] = JAPRO_RESTRICT_BHOP | JAPRO_RESTRICT_SUPERJUMP | JAPRO_RESTRICT_CROUCHJUMP;
+        src.stats[STAT_HOLDABLE_ITEMS] = withJetpack ? (1 << HI_JETPACK) : 0;
+        src.powerups[PW_YSALAMIRI] = INT_MAX;
+        src.powerups[PW_FORCE_BOON] = 4000;
+        G_FlyingRespawn_ReadMovement(&m, &src, 0, 0, 0);
+        BOOST_CHECK_EQUAL(m.restrictions, src.stats[STAT_RESTRICTIONS]);
+        BOOST_CHECK_EQUAL(m.jetpackItem, withJetpack ? qtrue : qfalse);
+        BOOST_CHECK_EQUAL(m.ysalamiriPowerup, INT_MAX);
+        BOOST_CHECK_EQUAL(m.forceBoonPowerup, 4000);
+
+        // Pre-populate unrelated holdables and opposite jetpack bit in destination.
+        dst.stats[STAT_HOLDABLE_ITEMS] = kUnrelatedHoldables | (withJetpack ? 0 : (1 << HI_JETPACK));
+        G_FlyingRespawn_WriteMovement(&dst, &m, 500);
+        BOOST_CHECK_EQUAL(dst.stats[STAT_RESTRICTIONS], src.stats[STAT_RESTRICTIONS]);
+        BOOST_CHECK_EQUAL(dst.stats[STAT_HOLDABLE_ITEMS], kUnrelatedHoldables | (withJetpack ? (1 << HI_JETPACK) : 0));
+        BOOST_CHECK_EQUAL(dst.powerups[PW_YSALAMIRI], INT_MAX);
+        BOOST_CHECK_EQUAL(dst.powerups[PW_FORCE_BOON], 4500);
+
+        // Negative offset must keep 0 and INT_MAX invariant while shifting finite deadlines.
+        dst.stats[STAT_HOLDABLE_ITEMS] = kUnrelatedHoldables;
+        G_FlyingRespawn_WriteMovement(&dst, &m, -500);
+        BOOST_CHECK_EQUAL(dst.powerups[PW_YSALAMIRI], INT_MAX);
+        BOOST_CHECK_EQUAL(dst.powerups[PW_FORCE_BOON], 3500);
+
+        m.ysalamiriPowerup = 0;
+        m.forceBoonPowerup = 0;
+        G_FlyingRespawn_WriteMovement(&dst, &m, 500);
+        BOOST_CHECK_EQUAL(dst.powerups[PW_YSALAMIRI], 0);
+        BOOST_CHECK_EQUAL(dst.powerups[PW_FORCE_BOON], 0);
+    }
+
+    // Static standstill hold shifts finite powerup deadlines while leaving 0 and INT_MAX unchanged.
+    for (int value : {0, 1400, INT_MAX}) {
+        FlyingPlayback h;
+        auto &source = h.state.automaticCheckpoint.snapshot.movement;
+        source.ysalamiriPowerup = value;
+        source.forceBoonPowerup = value;
+        BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
+        flyingRespawnSnapshot_t contact = {};
+        BOOST_REQUIRE(G_FlyingRespawn_HandleStandstillRespawn(&h.state, 2050, &contact));
+        const int expectedHold = value == 0 ? 0 : value == INT_MAX ? INT_MAX : 2400;
+        BOOST_CHECK_EQUAL(contact.movement.ysalamiriPowerup, expectedHold);
+        BOOST_CHECK_EQUAL(contact.movement.forceBoonPowerup, expectedHold);
+
+        flyingRespawnMovement_t held = contact.movement;
+        h.state.replay.active = qfalse;
+        h.state.replay.staticReplay = qtrue;
+        G_FlyingRespawn_ReleaseStaticDeadlines(&h.state, 2250, &held);
+        const int expectedLate = value == 0 ? 0 : value == INT_MAX ? INT_MAX : 2450;
+        BOOST_CHECK_EQUAL(held.ysalamiriPowerup, expectedLate);
+        BOOST_CHECK_EQUAL(held.forceBoonPowerup, expectedLate);
+    }
+
+    // persHaste must survive canonicalization so a haste discrepancy fails validation.
+    {
+        FlyingPlayback h;
+        h.state.automaticCheckpoint.handoff.movement.persHaste = qtrue;
+        BOOST_REQUIRE(G_FlyingRespawn_BeginCheckpointReplay(&h.state, 2000, qtrue));
+        usercmd_t cmd = {};
+        BOOST_REQUIRE(G_FlyingRespawn_OverrideCmd(&h.state, 2100, &cmd));
+        BOOST_REQUIRE(G_FlyingRespawn_OverrideCmd(&h.state, 2200, &cmd));
+        h.state.replay.checkpointTouched = qtrue;
+        flyingRespawnMovement_t actual = h.state.replay.expectedMovement;
+        actual.persHaste = qfalse;
+        BOOST_REQUIRE(G_FlyingRespawn_TryCompleteValidatedReplay(&h.state, 2200, &actual, &cmd));
+        BOOST_CHECK_EQUAL(h.state.replay.mismatchCount, 1);
+        BOOST_CHECK(h.state.mismatch);
+    }
 }
