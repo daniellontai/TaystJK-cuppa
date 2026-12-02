@@ -898,6 +898,7 @@ typedef struct clientPersistant_s {
 	} doubleTap;
 
 	flyingRespawnState_t flyingRespawn;
+	qboolean	flyingRespawnNativeClient, flyingRespawnFollowMask;
 	qboolean	addSavePointPending, addSavePointArmed, addSavePointInside;
 	vec3_t		addSavePointFirst, addSavePointMins, addSavePointMaxs;
 
@@ -1935,6 +1936,7 @@ void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot
 qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent);
 qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent);
 qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs);
+void G_FlyingRespawn_ClearSnapshotFollowMask(gentity_t *ent);
 
 //
 // g_team.c

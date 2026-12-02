@@ -2317,6 +2317,8 @@ qboolean ClientUserinfoChanged( int clientNum ) { //I think anything treated as 
 	qboolean	modelChanged = qfalse;
 	gender_t	gender = GENDER_MALE;
 
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
+
 	trap->GetUserinfo( clientNum, userinfo, sizeof( userinfo ) );
 
 	// check for malformed or illegal info strings
@@ -2345,6 +2347,9 @@ qboolean ClientUserinfoChanged( int clientNum ) { //I think anything treated as 
 	} else {
 		client->pers.isJAPRO = qfalse;
 	}
+
+	s = Info_ValueForKey( userinfo, "taystJKcgflags" );
+	client->pers.flyingRespawnNativeClient = (atoi( s ) & TAYSTJK_CGFLAG_FLYING_RESPAWN) ? qtrue : qfalse;
 
 	s = Info_ValueForKey( userinfo, "cp_pluginDisable" );
 	if (atoi(s) & JAPRO_PLUGIN_JAWARUN)
@@ -4904,6 +4909,7 @@ void ClientDisconnect( int clientNum ) {
 	if ( !ent->client || ent->client->pers.connected == CON_DISCONNECTED ) {
 		return;
 	}
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
 
 	G_FlyingRespawn_FreeClient(&ent->client->pers.flyingRespawn);
 	G_FlyingRespawn_InitClient(&ent->client->pers.flyingRespawn);

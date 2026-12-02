@@ -50,7 +50,8 @@ static void ServerCommand(int client, const char *text) {
 static void CvarString(const char *name, char *buffer, int size) { (void)name; Q_strncpyz(buffer, ".", size); }
 static void Print(const char *format, ...) { if (strstr(format, "Cleaned up racetimes")) cleanupSuccesses++; va_list args; va_start(args, format); vfprintf(stderr, format, args); va_end(args); }
 static int Open(const char *path, fileHandle_t *file, fsMode_t mode) { (void)path; (void)mode; *file = 0; return -1; }
-static void Userinfo(int client, char *buffer, int size) { (void)client; if (size) buffer[0] = 0; }
+static char testUserinfo[MAX_INFO_STRING];
+static void Userinfo(int client, char *buffer, int size) { (void)client; Q_strncpyz(buffer, testUserinfo, size); }
 static void Serverinfo(char *buffer, int size) { Q_strncpyz(buffer, "\\mapname\\testmap", size); }
 static qboolean InPVS(const vec3_t a, const vec3_t b) { (void)a; (void)b; return qtrue; }
 static void LinkEntity(sharedEntity_t *entity) { (void)entity; }
@@ -89,6 +90,7 @@ static gentity_t *Player(void)
     memset(g_entities, 0, sizeof(g_entities));
     memset(g_clients, 0, sizeof(g_clients));
     memset(&imports, 0, sizeof(imports));
+    testUserinfo[0] = 0;
     imports.Milliseconds = Clock;
     imports.SendServerCommand = ServerCommand;
     imports.Argc = Argc;
@@ -3133,11 +3135,144 @@ static void RestrictHasteAndPowerupRestoration(void)
     g_enableFlyingRespawn.integer = oldEnable;
 }
 
+static void VanillaFollowMaskFallback(void)
+{
+    int oldEnable = g_enableFlyingRespawn.integer;
+    int oldFallback = g_flyingRespawnFollowFallback.integer;
+    int oldRewind = g_flyingRespawnRewindMs.integer;
+
+    /* Capability parsing from taystJKcgflags userinfo. */
+    {
+        gentity_t *player = Player();
+        Q_strncpyz(testUserinfo, "\\name\\Racer", sizeof(testUserinfo));
+        CHECK(ClientUserinfoChanged(0));
+        CHECK(!player->client->pers.flyingRespawnNativeClient);
+
+        Q_strncpyz(testUserinfo, "\\name\\Racer\\taystJKcgflags\\1", sizeof(testUserinfo));
+        CHECK(ClientUserinfoChanged(0));
+        CHECK(!player->client->pers.flyingRespawnNativeClient);
+
+        Q_strncpyz(testUserinfo, "\\name\\Racer\\taystJKcgflags\\2", sizeof(testUserinfo));
+        CHECK(ClientUserinfoChanged(0));
+        CHECK(player->client->pers.flyingRespawnNativeClient);
+
+        Q_strncpyz(testUserinfo, "\\name\\Racer\\taystJKcgflags\\3", sizeof(testUserinfo));
+        CHECK(ClientUserinfoChanged(0));
+        CHECK(player->client->pers.flyingRespawnNativeClient);
+
+        Q_strncpyz(testUserinfo, "\\name\\Racer\\taystJKcgflags\\0", sizeof(testUserinfo));
+        CHECK(ClientUserinfoChanged(0));
+        CHECK(!player->client->pers.flyingRespawnNativeClient);
+    }
+
+    /* Mode matrix (0=off, 1=auto, 2=always) x (vanilla vs native) + clearing across entry points. */
+    for (int mode = 0; mode <= 2; ++mode) {
+        for (int nativeClient = 0; nativeClient < 2; ++nativeClient) {
+            gentity_t *player = Player(), *checkpoint = &g_entities[20];
+            flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+            flyingRespawnMovement_t movement;
+            flyingRespawnCheckpointConfig_t config = {0};
+            usercmd_t cmd = {0};
+            qboolean expectMask = (mode == 2 || (mode == 1 && !nativeClient)) ? qtrue : qfalse;
+
+            g_enableFlyingRespawn.integer = 1;
+            g_flyingRespawnRewindMs.integer = 0;
+            g_flyingRespawnFollowFallback.integer = mode;
+            player->client->pers.flyingRespawnNativeClient = nativeClient ? qtrue : qfalse;
+            CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 0, 0, 0));
+            G_FlyingRespawn_CaptureMovement(player, &movement);
+            CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+
+            level.time = 2000;
+            CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
+            CHECK(state->replay.active);
+            CHECK(!(player->client->ps.pm_flags & PMF_FOLLOW));
+
+            ClientEndFrame(player);
+            CHECK(((player->client->ps.pm_flags & PMF_FOLLOW) != 0) == expectMask);
+            CHECK(player->client->pers.flyingRespawnFollowMask == expectMask);
+
+            /* ClientCommand clears synthetic mask before running any command. */
+            RunCommand("score");
+            CHECK(!(player->client->ps.pm_flags & PMF_FOLLOW));
+            CHECK(!player->client->pers.flyingRespawnFollowMask);
+
+            /* ClientEndFrame re-applies while replay stays active; ClientUserinfoChanged clears it. */
+            ClientEndFrame(player);
+            CHECK(((player->client->ps.pm_flags & PMF_FOLLOW) != 0) == expectMask);
+            Q_strncpyz(testUserinfo, nativeClient ? "\\name\\Racer\\taystJKcgflags\\3" : "\\name\\Racer\\taystJKcgflags\\1", sizeof(testUserinfo));
+            CHECK(ClientUserinfoChanged(0));
+            CHECK(!(player->client->ps.pm_flags & PMF_FOLLOW));
+            CHECK(!player->client->pers.flyingRespawnFollowMask);
+
+            /* Re-apply then finish replay via ClientThink: must clear before capture/validation (no mismatch)
+             * and must NOT set PMF_FOLLOW on the post-GO ClientEndFrame snapshot. */
+            ClientEndFrame(player);
+            CHECK(((player->client->ps.pm_flags & PMF_FOLLOW) != 0) == expectMask);
+            checkpoint->inuse = qtrue;
+            checkpoint->s.number = 20;
+            TimerCheckpoint(checkpoint, player, NULL);
+            player->client->pers.connected = CON_CONNECTING;
+            level.time = state->replay.releaseServerTime + 50;
+            cmd.serverTime = level.time;
+            ClientThink(0, &cmd);
+            CHECK(!state->replay.active);
+            CHECK(state->replay.mismatchCount == 0);
+            CHECK(!(player->client->ps.pm_flags & PMF_FOLLOW));
+            CHECK(!player->client->pers.flyingRespawnFollowMask);
+            ClientEndFrame(player);
+            CHECK(!(player->client->ps.pm_flags & PMF_FOLLOW));
+            CHECK(!player->client->pers.flyingRespawnFollowMask);
+
+            G_FlyingRespawn_FreeClient(state);
+        }
+    }
+
+    /* G_RunFrame clears synthetic mask before frame logic, and real spectator PMF_FOLLOW is preserved. */
+    {
+        gentity_t *player = Player();
+        flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+        flyingRespawnMovement_t movement;
+        flyingRespawnCheckpointConfig_t config = {0};
+        g_enableFlyingRespawn.integer = 1;
+        g_flyingRespawnFollowFallback.integer = 1;
+        player->client->pers.flyingRespawnNativeClient = qfalse;
+        CHECK(G_FlyingRespawn_OnTimerStart(state, 1000, 0, 500, 0, 0));
+        G_FlyingRespawn_CaptureMovement(player, &movement);
+        CHECK(G_FlyingRespawn_CaptureCheckpointOnTouch(state, 1100, 20, &config, &movement));
+        CHECK(G_FlyingRespawn_FinalizeCheckpointCapture(state, 1600, &movement));
+        level.time = 2000;
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
+        ClientEndFrame(player);
+        CHECK((player->client->ps.pm_flags & PMF_FOLLOW) != 0);
+        CHECK(player->client->pers.flyingRespawnFollowMask);
+        /* Cancelling via noclip during G_RunFrame must clear synthetic PMF_FOLLOW and not re-apply it. */
+        player->client->noclip = qtrue;
+        G_RunFrame(2050);
+        CHECK(!state->replay.active);
+        CHECK(!(player->client->ps.pm_flags & PMF_FOLLOW));
+        CHECK(!player->client->pers.flyingRespawnFollowMask);
+        G_FlyingRespawn_FreeClient(state);
+
+        /* Genuine spectator PMF_FOLLOW must never be cleared. */
+        player = Player();
+        player->client->sess.sessionTeam = TEAM_SPECTATOR;
+        player->client->ps.pm_flags |= PMF_FOLLOW;
+        G_FlyingRespawn_ClearSnapshotFollowMask(player);
+        CHECK((player->client->ps.pm_flags & PMF_FOLLOW) != 0);
+    }
+
+    g_enableFlyingRespawn.integer = oldEnable;
+    g_flyingRespawnFollowFallback.integer = oldFallback;
+    g_flyingRespawnRewindMs.integer = oldRewind;
+}
+
 typedef struct { const char *name; void (*run)(void); int finish; } IntegrationCase;
 #define CASE(name, finish) { #name, name, finish }
 static const IntegrationCase cases[] = {
     CASE(SavedAmmoRestoration, 0), CASE(CheckpointAmmoRestoration, 0),
     CASE(EarlyCheckpointAfterTimerStart, 0), CASE(RestrictHasteAndPowerupRestoration, 0),
+    CASE(VanillaFollowMaskFallback, 0),
     CASE(RespawnSchemaHistorical, 0), CASE(RespawnSchemaExisting, 0), CASE(RespawnSchemaError, 0),
     CASE(SynchronousReceiptsCoalesce, 0), CASE(ManualSkipDeadlines, 0), CASE(ReplayRejectedBeginAndConfiguration, 0), CASE(ManualReleaseTimer, 0), CASE(PracticeBookmarkTransaction, 0), CASE(ManualReleaseHistory, 0),
     CASE(SavePointReplacementAtomic, 0), CASE(SavePointDefinitionNoclip, 0), CASE(ManualLiveClockQueue, 0), CASE(ManualTimerEntryAlignment, 0), CASE(ManualSetupMomentum, 0), CASE(ManualSetupSameTickBoundary, 0), CASE(NoclipImmediateBookmark, 0), CASE(SetupSameTickExecution, 0), CASE(SetupPreservesOwnersAndWindow, 0), CASE(LaunchRejectedDuringReplay, 0), CASE(SetupTestReplayWaitsForEndpoint, 0), CASE(NoclipCancelsReplayWithoutGo, 0), CASE(NoclipCancellationView, 0), CASE(NoclipSpaceMomentum, 0), CASE(NoclipCancelThenExitBoundary, 0), CASE(SavepointFeedback, 0), CASE(SavedRankedRunCompletesInPractice, 0), CASE(LaunchSaveClock, 0), CASE(SavePointReplayPreservesBookmark, 0),

@@ -3598,6 +3598,12 @@ void G_RunFrame( int levelTime ) {
 
 	static int lastMsgTime = 0;//OSP: pause
 
+	for ( i = 0; i < level.maxclients; i++ ) {
+		if ( g_entities[i].inuse && g_entities[i].client ) {
+			G_FlyingRespawn_ClearSnapshotFollowMask( &g_entities[i] );
+		}
+	}
+
 	if (!level.numVotingClients && g_autoQuit.integer) {
 		if (levelTime > g_autoQuit.integer * 24 * 60 * 60 * 1000) {//X days
 			//Where to do this other than runframe.. something thats called like every 1 second?

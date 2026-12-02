@@ -6248,6 +6248,25 @@ static void FlyingRespawnThink(gentity_t *ent)
 	if (!state->historyNoclip) FlyingRespawnPostMovement(ent);
 }
 
+void G_FlyingRespawn_ClearSnapshotFollowMask(gentity_t *ent)
+{
+	if (!ent || !ent->client || !ent->client->pers.flyingRespawnFollowMask) return;
+	ent->client->ps.pm_flags &= ~PMF_FOLLOW;
+	ent->client->pers.flyingRespawnFollowMask = qfalse;
+}
+
+static qboolean FlyingRespawnShouldApplyFollowMask(const gentity_t *ent)
+{
+	const gclient_t *client;
+	if (!ent || !ent->client || ent->s.eType == ET_NPC) return qfalse;
+	client = ent->client;
+	if (!client->pers.flyingRespawn.replay.active) return qfalse;
+	if (client->sess.sessionTeam == TEAM_SPECTATOR) return qfalse;
+	if (g_flyingRespawnFollowFallback.integer <= 0) return qfalse;
+	if (g_flyingRespawnFollowFallback.integer == 1 && client->pers.flyingRespawnNativeClient) return qfalse;
+	return qtrue;
+}
+
 /*
 ==================
 ClientThink
@@ -6258,6 +6277,7 @@ A new command has arrived from the client
 void ClientThink( int clientNum, usercmd_t *ucmd ) {
 	gentity_t *ent;
 	ent = g_entities + clientNum;
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
 	if (clientNum < MAX_CLIENTS)
 	{
 		trap->GetUsercmd( clientNum, &ent->client->pers.cmd );
@@ -6531,6 +6551,8 @@ void ClientEndFrame( gentity_t *ent ) {
 		isNPC = qtrue;
 	}
 
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
+
 	if ( ent->client->sess.sessionTeam == TEAM_SPECTATOR ) {
 		SpectatorClientEndFrame( ent );
 		return;
@@ -6656,6 +6678,12 @@ void ClientEndFrame( gentity_t *ent ) {
 
 
 	G_StoreTrail( ent );
+	/* Wire-only PMF_FOLLOW switches unmodified clients to authoritative snapshot
+	 * interpolation during replay; cleared before every server entry point. */
+	if (FlyingRespawnShouldApplyFollowMask(ent) && !(ent->client->ps.pm_flags & PMF_FOLLOW)) {
+		ent->client->ps.pm_flags |= PMF_FOLLOW;
+		ent->client->pers.flyingRespawnFollowMask = qtrue;
+	}
 	// set the bit for the reachability area the client is currently in
 //	i = trap->AAS_PointReachabilityAreaIndex( ent->client->ps.origin );
 //	ent->client->areabits[i >> 3] |= 1 << (i & 7);

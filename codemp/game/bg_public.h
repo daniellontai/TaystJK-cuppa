@@ -546,6 +546,9 @@ extern int bgForcePowerCost[NUM_FORCE_POWERS][NUM_FORCE_POWER_LEVELS];
 #define JAPRO_PLUGIN_CENTERMUZZLE			(1<<27)
 #define JAPRO_PLUGIN_CONSOLECP				(1<<28)
 
+// TaystJK cgame capability bit for native EF_FLYING_RESPAWN handling.
+#define TAYSTJK_CGFLAG_FLYING_RESPAWN		(1<<1)
+
 #define _SPPHYSICS 1
 #define _COOP 1
 typedef enum //movementstyle enum

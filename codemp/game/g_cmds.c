@@ -9358,6 +9358,7 @@ void ClientCommand( int clientNum ) {
 		G_SecurityLogPrintf( "ClientCommand(%d) without an active connection\n", clientNum );
 		return;		// not fully in game yet
 	}
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
 
 	trap->Argv( 0, cmd, sizeof( cmd ) );
 
