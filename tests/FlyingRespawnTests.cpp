@@ -1315,3 +1315,81 @@ BOOST_AUTO_TEST_CASE(flying_respawn_pause_only_all_deadlines_contract)
         unchanged(movement, 1200, 1100);
     }
 }
+
+// Catches early checkpoints (< rewindMs after TimerStart) failing when no start boundary is seeded.
+BOOST_AUTO_TEST_CASE(flying_respawn_start_boundary_shortens_early_checkpoint)
+{
+    FlyingHistory h;
+    BOOST_REQUIRE(G_FlyingRespawn_OnTimerStart(&h.state, 1000, 1500, 0, 0, 1500));
+
+    flyingRespawnMovement_t startPose = {};
+    startPose.origin[0] = 10;
+    startPose.commandTime = 1000;
+    G_FlyingRespawn_SeedStartBoundary(&h.state, 1000, &startPose, qfalse);
+    BOOST_CHECK_EQUAL(h.state.historyContinuousSince, 1000);
+    BOOST_CHECK(!h.state.historyBoundaryBeforeMovement);
+
+    // Same-tick checkpoint succeeds as a zero-duration start-boundary capture.
+    flyingRespawnCheckpointConfig_t config = {};
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1000, 20, &config, &startPose));
+    BOOST_CHECK(h.state.automaticCheckpoint.valid);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 1000);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.commandCount, 0);
+
+    // With beforeMovement == qfalse, same-tick RecordState updates slot 0 and same-tick cmd is skipped.
+    flyingRespawnMovement_t postMove = startPose;
+    postMove.origin[0] = 15;
+    usercmd_t cmd = {};
+    cmd.serverTime = 1000;
+    G_FlyingRespawn_RecordExecutionCmd(&h.state, 1000, &cmd);
+    G_FlyingRespawn_RecordState(&h.state, 1000, &postMove);
+
+    cmd.serverTime = 1050;
+    G_FlyingRespawn_RecordExecutionCmd(&h.state, 1050, &cmd);
+    flyingRespawnMovement_t cpPose = postMove;
+    cpPose.origin[0] = 40;
+    cpPose.commandTime = 1100;
+    G_FlyingRespawn_RecordState(&h.state, 1100, &cpPose);
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 1100, 21, &config, &cpPose));
+    BOOST_CHECK(h.state.automaticCheckpoint.valid);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 1000);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.movement.origin[0], 15);
+    BOOST_REQUIRE_EQUAL(h.state.automaticCheckpoint.commandCount, 1);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.commands[0].serverTime, 1050);
+
+    // With beforeMovement == qtrue (unmoved co-op partner), same-tick RecordState preserves preMove
+    // and same-tick execution command is included in the capture.
+    flyingRespawnMovement_t preMove = {};
+    preMove.origin[0] = 77;
+    preMove.commandTime = 2000;
+    G_FlyingRespawn_SeedStartBoundary(&h.state, 2000, &preMove, qtrue);
+    BOOST_CHECK_EQUAL(h.state.historyContinuousSince, 2000);
+    BOOST_CHECK(h.state.historyBoundaryBeforeMovement);
+    cmd.serverTime = 2000;
+    G_FlyingRespawn_RecordExecutionCmd(&h.state, 2000, &cmd);
+    postMove = preMove;
+    postMove.origin[0] = 99;
+    G_FlyingRespawn_RecordState(&h.state, 2000, &postMove);
+    cpPose = postMove;
+    cpPose.origin[0] = 120;
+    cpPose.commandTime = 2100;
+    G_FlyingRespawn_RecordState(&h.state, 2100, &cpPose);
+    BOOST_REQUIRE(G_FlyingRespawn_CaptureCheckpointOnTouch(&h.state, 2100, 22, &config, &cpPose));
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.serverTime, 2000);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.start.movement.origin[0], 77);
+    BOOST_REQUIRE_EQUAL(h.state.automaticCheckpoint.commandCount, 1);
+    BOOST_CHECK_EQUAL(h.state.automaticCheckpoint.commands[0].serverTime, 2000);
+
+    // Guard checks: NULL movement, active replay, and unconfigured history are no-ops.
+    const unsigned int genBefore = h.state.historyGeneration;
+    G_FlyingRespawn_SeedStartBoundary(&h.state, 2200, nullptr, qfalse);
+    BOOST_CHECK_EQUAL(h.state.historyGeneration, genBefore);
+    h.state.replay.active = qtrue;
+    G_FlyingRespawn_SeedStartBoundary(&h.state, 2200, &preMove, qfalse);
+    BOOST_CHECK_EQUAL(h.state.historyGeneration, genBefore);
+    h.state.replay.active = qfalse;
+    FlyingHistory empty;
+    G_FlyingRespawn_SeedStartBoundary(&empty.state, 2200, &preMove, qfalse);
+    BOOST_CHECK_EQUAL(empty.state.stateCount, 0);
+    BOOST_CHECK_EQUAL(empty.state.historyContinuousSince, INT_MIN);
+}

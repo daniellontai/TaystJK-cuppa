@@ -2873,10 +2873,134 @@ static void CheckpointAmmoRestoration(void)
     }
 }
 
+static void EarlyCheckpointAfterTimerStart(void)
+{
+    int oldRewind = g_flyingRespawnRewindMs.integer;
+    int oldRelease = g_flyingRespawnReleaseOffsetMs.integer;
+    int oldEnable = g_enableFlyingRespawn.integer;
+    /* Solo MV_JETPACK early checkpoint (< rewindMs) captures post-reset fuel/detpacks. */
+    {
+        gentity_t *player = Player(), *start = &g_entities[MAX_CLIENTS], *checkpoint = &g_entities[20];
+        flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+        usercmd_t cmd = {0};
+        flyingRespawnMovement_t movement;
+        player->client->sess.movementStyle = MV_JETPACK;
+        player->client->ps.stats[STAT_MOVEMENTSTYLE] = MV_JETPACK;
+        player->client->ps.ammo[AMMO_DETPACK] = 1;
+        player->client->ps.jetpackFuel = 20;
+        g_flyingRespawnRewindMs.integer = 1500;
+        g_flyingRespawnReleaseOffsetMs.integer = 0;
+        g_enableFlyingRespawn.integer = 1;
+        level.time = 5000;
+        level.framenum = 100;
+        start->inuse = qtrue;
+        start->wait = 1;
+        TimerStart(start, player, NULL);
+        CHECK(state->historyContinuousSince == 5000);
+        CHECK(!state->historyBoundaryBeforeMovement);
+        CHECK(state->stateCount == 1);
+        CHECK(state->movementStates[state->stateHead].movement.ammo[AMMO_DETPACK] == 4);
+        CHECK(state->movementStates[state->stateHead].movement.jetpackFuel == 100);
+
+        level.time = 5100;
+        cmd.serverTime = 5100;
+        G_FlyingRespawn_RecordExecutionCmd(state, 5100, &cmd);
+        player->client->ps.origin[0] = 64;
+        G_FlyingRespawn_CaptureMovement(player, &movement);
+        G_FlyingRespawn_RecordState(state, 5100, &movement);
+
+        level.time = 5200;
+        checkpoint->inuse = qtrue;
+        checkpoint->s.number = 20;
+        TimerCheckpoint(checkpoint, player, NULL);
+        CHECK(state->automaticCheckpoint.valid);
+        CHECK(state->automaticCheckpoint.start.serverTime == 5000);
+        CHECK(state->automaticCheckpoint.start.movement.ammo[AMMO_DETPACK] == 4);
+        CHECK(state->automaticCheckpoint.start.movement.jetpackFuel == 100);
+        CHECK(state->automaticCheckpoint.commandCount == 1);
+        if (state->automaticCheckpoint.commandCount == 1)
+            CHECK(state->automaticCheckpoint.commands[0].serverTime == 5100);
+
+        player->client->ps.ammo[AMMO_DETPACK] = 0;
+        player->client->ps.jetpackFuel = 5;
+        level.time = 6000;
+        CHECK(G_FlyingRespawn_HandleCheckpointRespawn(player));
+        CHECK(state->replay.active);
+        CHECK(player->client->ps.ammo[AMMO_DETPACK] == 4);
+        CHECK(player->client->ps.jetpackFuel == 100);
+        G_FlyingRespawn_FreeClient(state);
+    }
+
+    /* MV_COOP_JKA start seeds post-reset Force power (100 without speed, 25 with speed). */
+    for (int speedActive = 0; speedActive < 2; ++speedActive) {
+        gentity_t *player = Player(), *start = &g_entities[MAX_CLIENTS];
+        flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+        player->client->sess.movementStyle = MV_COOP_JKA;
+        player->client->ps.stats[STAT_MOVEMENTSTYLE] = MV_COOP_JKA;
+        player->client->ps.fd.forcePower = 10;
+        player->client->ps.fd.forcePowersActive = speedActive ? (1 << FP_SPEED) : 0;
+        g_flyingRespawnRewindMs.integer = 1500;
+        g_flyingRespawnReleaseOffsetMs.integer = 0;
+        level.time = 5000;
+        level.framenum = 100;
+        start->inuse = qtrue;
+        start->wait = 1;
+        TimerStart(start, player, NULL);
+        CHECK(state->stateCount == 1);
+        CHECK(state->movementStates[state->stateHead].movement.forcePower == (speedActive ? 25 : 100));
+        G_FlyingRespawn_FreeClient(state);
+    }
+
+    /* Co-op partner: unmoved preserves pre-movement boundary, moved updates slot, noclip does not seed. */
+    for (int mode = 0; mode < 3; ++mode) {
+        gentity_t *player = Player(), *partner = CoopPartner(player), *start = &g_entities[MAX_CLIENTS], *checkpoint = &g_entities[20];
+        flyingRespawnState_t *pstate = &partner->client->pers.flyingRespawn;
+        usercmd_t cmd = {0};
+        flyingRespawnMovement_t movement;
+        g_flyingRespawnRewindMs.integer = 1500;
+        g_flyingRespawnReleaseOffsetMs.integer = 0;
+        level.time = 5000;
+        level.framenum = 200;
+        partner->client->ps.origin[0] = 33;
+        partner->client->lastUpdateFrame = (mode == 1) ? 200 : 199;
+        partner->client->noclip = (mode == 2) ? qtrue : qfalse;
+        start->inuse = qtrue;
+        start->wait = 1;
+        TimerStart(start, player, NULL);
+        if (mode == 2) {
+            CHECK(pstate->stateCount == 0);
+            CHECK(pstate->historyContinuousSince == INT_MIN);
+        } else {
+            CHECK(pstate->stateCount == 1);
+            CHECK(pstate->historyContinuousSince == 5000);
+            CHECK(pstate->historyBoundaryBeforeMovement == (mode == 0 ? qtrue : qfalse));
+            cmd.serverTime = 5000;
+            G_FlyingRespawn_RecordExecutionCmd(pstate, 5000, &cmd);
+            partner->client->ps.origin[0] = 88;
+            G_FlyingRespawn_CaptureMovement(partner, &movement);
+            G_FlyingRespawn_RecordState(pstate, 5000, &movement);
+            level.time = 5200;
+            checkpoint->inuse = qtrue;
+            checkpoint->s.number = 20;
+            TimerCheckpoint(checkpoint, partner, NULL);
+            CHECK(pstate->automaticCheckpoint.valid);
+            CHECK(pstate->automaticCheckpoint.start.serverTime == 5000);
+            CHECK(pstate->automaticCheckpoint.start.movement.origin[0] == (mode == 0 ? 33 : 88));
+            CHECK(pstate->automaticCheckpoint.commandCount == (mode == 0 ? 1 : 0));
+        }
+        G_FlyingRespawn_FreeClient(pstate);
+        G_FlyingRespawn_FreeClient(&player->client->pers.flyingRespawn);
+    }
+    g_flyingRespawnRewindMs.integer = oldRewind;
+    g_flyingRespawnReleaseOffsetMs.integer = oldRelease;
+    g_enableFlyingRespawn.integer = oldEnable;
+}
+
 typedef struct { const char *name; void (*run)(void); int finish; } IntegrationCase;
 #define CASE(name, finish) { #name, name, finish }
 static const IntegrationCase cases[] = {
     CASE(SavedAmmoRestoration, 0), CASE(CheckpointAmmoRestoration, 0),
+    CASE(EarlyCheckpointAfterTimerStart, 0),
     CASE(RespawnSchemaHistorical, 0), CASE(RespawnSchemaExisting, 0), CASE(RespawnSchemaError, 0),
     CASE(SynchronousReceiptsCoalesce, 0), CASE(ManualSkipDeadlines, 0), CASE(ReplayRejectedBeginAndConfiguration, 0), CASE(ManualReleaseTimer, 0), CASE(PracticeBookmarkTransaction, 0), CASE(ManualReleaseHistory, 0),
     CASE(SavePointReplacementAtomic, 0), CASE(SavePointDefinitionNoclip, 0), CASE(ManualLiveClockQueue, 0), CASE(ManualTimerEntryAlignment, 0), CASE(ManualSetupMomentum, 0), CASE(ManualSetupSameTickBoundary, 0), CASE(NoclipImmediateBookmark, 0), CASE(SetupSameTickExecution, 0), CASE(SetupPreservesOwnersAndWindow, 0), CASE(LaunchRejectedDuringReplay, 0), CASE(SetupTestReplayWaitsForEndpoint, 0), CASE(NoclipCancelsReplayWithoutGo, 0), CASE(NoclipCancellationView, 0), CASE(NoclipSpaceMomentum, 0), CASE(NoclipCancelThenExitBoundary, 0), CASE(SavepointFeedback, 0), CASE(SavedRankedRunCompletesInPractice, 0), CASE(LaunchSaveClock, 0), CASE(SavePointReplayPreservesBookmark, 0),

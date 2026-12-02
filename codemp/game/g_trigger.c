@@ -1435,9 +1435,10 @@ static QINLINE int GetTimeMS() {
 
 //void G_SoundPrivate( gentity_t *ent, int channel, int soundIndex );
 void G_UpdatePlaytime(int null, char *username, int seconds );
-static void FlyingRespawnTimerStart(gentity_t *player)
+static void FlyingRespawnTimerStart(gentity_t *player, qboolean beforeMovement)
 {
 	int i, mapRewindMs = 0;
+	flyingRespawnMovement_t movement;
 	for (i = MAX_CLIENTS; i < level.num_entities; ++i) {
 		gentity_t *checkpoint = &g_entities[i];
 		if (checkpoint->inuse && checkpoint->classname && !Q_stricmp(checkpoint->classname, "df_trigger_checkpoint") &&
@@ -1445,9 +1446,13 @@ static void FlyingRespawnTimerStart(gentity_t *player)
 			checkpoint->flyingRespawnCheckpoint.rewindMs > mapRewindMs)
 			mapRewindMs = checkpoint->flyingRespawnCheckpoint.rewindMs;
 	}
-	G_FlyingRespawn_OnTimerStart(&player->client->pers.flyingRespawn, level.time,
+	if (G_FlyingRespawn_OnTimerStart(&player->client->pers.flyingRespawn, level.time,
 		g_flyingRespawnRewindMs.integer, g_flyingRespawnReleaseOffsetMs.integer,
-		g_flyingRespawnTestMode.integer, mapRewindMs);
+		g_flyingRespawnTestMode.integer, mapRewindMs) && !player->client->noclip) {
+		G_FlyingRespawn_CaptureMovement(player, &movement);
+		G_FlyingRespawn_SeedStartBoundary(&player->client->pers.flyingRespawn, level.time,
+			&movement, beforeMovement);
+	}
 }
 
 static void TimerStartRouteEffects(gentity_t *trigger, gentity_t *player, qboolean replay)
@@ -1607,7 +1612,6 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 	player->client->pers.stats.displacementSamples = 0;
 	player->client->pers.stats.checkpoints = 0;
 	player->client->pers.stats.courseID = trigger->courseID;
-	FlyingRespawnTimerStart(player);
 
 	// Snapshot plugin state at timer start for mid-run change detection
 	trap->GetUserinfo(player - g_entities, userinfo, sizeof(userinfo));
@@ -1660,7 +1664,8 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 					duelAgainst->client->pers.stats.coopStarted = qfalse; //turn off their coop so they cant end the race?
 					duelAgainst->client->pers.keepDemo = qfalse;
 					duelAgainst->client->ps.duelTime = player->client->ps.duelTime;
-					FlyingRespawnTimerStart(duelAgainst);
+					FlyingRespawnTimerStart(duelAgainst,
+						duelAgainst->client->lastUpdateFrame != level.framenum ? qtrue : qfalse);
 
 
 #if 0
@@ -1704,6 +1709,8 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 				trap->SendServerCommand( player-g_entities, "cp \"^3Warning: times are not valid in practice mode!\n\n\n\n\n\n\n\n\n\n\""); //Since times wont be saved if they arnt logged in anyway
 		}
 	}
+
+	FlyingRespawnTimerStart(player, qfalse);
 
 	//if (player->r.svFlags & SVF_JUNIORADMIN)
 		//trap->SendServerCommand(player-g_entities, va("cp \"Starting lag: %i\n 2: %i\n 3: %i\n\"", player->client->pers.startLag, level.time - player->client->pers.cmd.serverTime, GetTimeMS() - player->client->pers.cmd.serverTime));

@@ -121,6 +121,8 @@ qboolean G_FlyingRespawn_Configure(flyingRespawnState_t *state, int rewindMs, in
 void G_FlyingRespawn_ParseCheckpointConfig(flyingRespawnCheckpointConfig_t *config, const char *disabled, const char *rewind, const char *release);
 /* Retain the largest map override, while snapshotting defaults independently. */
 qboolean G_FlyingRespawn_OnTimerStart(flyingRespawnState_t *state, int serverTime, int rewindMs, int releaseMs, int testMode, int mapRewindMs);
+/* Seed a continuous start boundary after OnTimerStart so early checkpoints shorten cleanly. */
+void G_FlyingRespawn_SeedStartBoundary(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement, qboolean beforeMovement);
 /* Call after normal progress. Every new crossing discards the prior owner; continuous
  * same-entity touches (at most 250 ms apart) keep the original contact/deadline. */
 qboolean G_FlyingRespawn_CaptureCheckpointOnTouch(flyingRespawnState_t *state, int serverTime, int entityNum, const flyingRespawnCheckpointConfig_t *config, const flyingRespawnMovement_t *movement);

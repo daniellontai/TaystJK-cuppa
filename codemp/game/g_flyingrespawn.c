@@ -636,13 +636,24 @@ static qboolean FR_MovementMatches(flyingRespawnReplay_t *replay, const flyingRe
 	return matches && memcmp(&a, &expected, sizeof(a)) == 0;
 }
 
-void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
+static void FR_BeginHistorySegment(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement, qboolean beforeMovement)
 {
-	/* Replay handoff and external setup both break continuity with older poses. */
+	/* Replay handoff, start seeding, and external setup break continuity with older poses. */
 	FR_ResetRollingHistory(state);
 	state->historyContinuousSince = time;
 	if (movement) G_FlyingRespawn_RecordState(state, time, movement);
-	state->historyBoundaryBeforeMovement = qtrue;
+	state->historyBoundaryBeforeMovement = beforeMovement;
+}
+
+void G_FlyingRespawn_SeedStartBoundary(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement, qboolean beforeMovement)
+{
+	if (!state || !movement || !state->historyCapacity || state->replay.active) return;
+	FR_BeginHistorySegment(state, serverTime, movement, beforeMovement);
+}
+
+void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *movement)
+{
+	FR_BeginHistorySegment(state, time, movement, qtrue);
 }
 
 qboolean G_FlyingRespawn_TryCompleteValidatedReplay(flyingRespawnState_t *state, int time, const flyingRespawnMovement_t *actual, usercmd_t *cmd)
