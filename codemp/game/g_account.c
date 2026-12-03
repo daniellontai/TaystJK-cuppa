@@ -1591,6 +1591,7 @@ void TimeToString(int duration_ms, char *timeStr, size_t strSize) {
 }
 
 void SC_ConstructFullCourseName(char *fullCourseName, size_t bufferSize, const char *message);
+/* Check whether a finishing racer (or their co-op partner) used /replaytest or had a replay mismatch. */
 static void FlyingRespawnFinishEligibility(int clientNum, qboolean *testReplayUsed, qboolean *invalid)
 {
 	const gclient_t *client = &level.clients[clientNum];
@@ -1611,6 +1612,7 @@ static void FlyingRespawnFinishEligibility(int clientNum, qboolean *testReplayUs
 #endif
 }
 
+/* Print the secondary (no-respawn) run time and respawn count when a run used checkpoint respawns. */
 static void PrintFlyingRespawnTime(int clientNum)
 {
 	const flyingRespawnState_t *state = &level.clients[clientNum].pers.flyingRespawn;

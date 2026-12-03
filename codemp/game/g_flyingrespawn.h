@@ -11,6 +11,7 @@ extern "C" {
 /* Execution commands also cover the sampled predecessor, up to one second earlier. */
 #define FLYING_RESPAWN_SAMPLE_MARGIN_MS 1000
 
+/* Movement, Force, weapon, and course-progress fields captured and validated across replay. */
 typedef struct {
 	vec3_t origin, velocity, viewangles;
 	int deltaAngles[3];
@@ -52,6 +53,7 @@ typedef struct {
 	int rewindMs, releaseMs;
 } flyingRespawnCheckpointConfig_t;
 
+/* Frozen checkpoint or manual bookmark: start pose, contact/handoff poses, and applied commands. */
 typedef struct {
 	qboolean valid;
 	int checkpointEntityNum;
@@ -66,6 +68,7 @@ typedef struct {
 	int secondaryElapsedMs;
 } flyingRespawnCapture_t;
 
+/* Slice of the rolling history ring selected for a replay or capture freeze. */
 typedef struct {
 	flyingRespawnSnapshot_t snapshot;
 	int endServerTime;
@@ -73,6 +76,7 @@ typedef struct {
 	unsigned int historyGeneration;
 } flyingRespawnSelection_t;
 
+/* Active playback state: mode flags, cursor/timing, buffered live input, and validation target. */
 typedef struct {
 	qboolean active, testReplay, manualReplay, staticReplay;
 	qboolean checkpointTouched;
@@ -88,6 +92,7 @@ typedef struct {
 	int expectedSecondaryMs;
 } flyingRespawnReplay_t;
 
+/* Per-client flying respawn controller: rolling history rings, frozen captures, secondary clock, and replay. */
 typedef struct {
 	/* These are distinct capture owners; run restart clears only automatic capture. */
 	flyingRespawnCapture_t manualSave, automaticCheckpoint;
@@ -117,6 +122,7 @@ typedef struct {
 void G_FlyingRespawn_InitClient(flyingRespawnState_t *state);
 /* Lifecycle disposal includes frozen owners. Configuration frees only rolling history. */
 void G_FlyingRespawn_FreeClient(flyingRespawnState_t *state);
+/* Allocate or update rolling history buffers for the given rewind/release/test settings. */
 qboolean G_FlyingRespawn_Configure(flyingRespawnState_t *state, int rewindMs, int releaseOffsetMs, int testMode);
 /* Optional malformed values inherit; a negative mapper release clamps to zero. */
 void G_FlyingRespawn_ParseCheckpointConfig(flyingRespawnCheckpointConfig_t *config, const char *disabled, const char *rewind, const char *release);
@@ -127,21 +133,29 @@ void G_FlyingRespawn_SeedStartBoundary(flyingRespawnState_t *state, int serverTi
 /* Call after normal progress. Every new crossing discards the prior owner; continuous
  * same-entity touches (at most 250 ms apart) keep the original contact/deadline. */
 qboolean G_FlyingRespawn_CaptureCheckpointOnTouch(flyingRespawnState_t *state, int serverTime, int entityNum, const flyingRespawnCheckpointConfig_t *config, const flyingRespawnMovement_t *movement);
+/* True when an active checkpoint replay is touching its own recorded checkpoint entity. */
 qboolean G_FlyingRespawn_IsExpectedCheckpointTouch(const flyingRespawnState_t *state, int entityNum);
-/* Also used by static second-respawn after installing the recorded contact pose. */
+/* Copy recorded checkpoint progress onto movement and mark contact seen; also used by static second-respawn. */
 qboolean G_FlyingRespawn_ApplyExpectedCheckpointProgress(flyingRespawnState_t *state, flyingRespawnMovement_t *movement);
+/* Append one server-executed usercmd to rolling history (and to a pending checkpoint capture). */
 void G_FlyingRespawn_RecordExecutionCmd(flyingRespawnState_t *state, int serverTime, const usercmd_t *cmd);
+/* Append or overwrite the post-movement state snapshot at serverTime in rolling history. */
 void G_FlyingRespawn_RecordState(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
 /* Start a continuous stream before live movement after replay or external setup. */
 void G_FlyingRespawn_StartHistorySegment(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
+/* Start a diagnostic replay from rolling history covering durationMs up to serverTime; invalidates the run. */
 qboolean G_FlyingRespawn_BeginTestReplay(flyingRespawnState_t *state, int serverTime, int durationMs);
+/* Start playback of the frozen automatic checkpoint capture and increment the run's respawn counter. */
 qboolean G_FlyingRespawn_BeginCheckpointReplay(flyingRespawnState_t *state, int serverTime, qboolean enabled);
+/* Stash the client's latest real usercmd during replay so view rebasing and GO handoff can restore it. */
 void G_FlyingRespawn_BufferLiveCmd(flyingRespawnState_t *state, const usercmd_t *cmd);
+/* Advance ps->commandTime during static checkpoint holds so the client does not stall waiting on acks. */
 void G_FlyingRespawn_AcknowledgeStaticInput(const flyingRespawnState_t *state, int serverTime, playerState_t *ps);
 /* Non-consuming authoritative input for frame consumers; false freezes static Force. */
 qboolean G_FlyingRespawn_FrameCmd(flyingRespawnState_t *state, int serverTime, usercmd_t *cmd);
 /* Preserve static Force timer intervals if the first GO tick is after its deadline. */
 void G_FlyingRespawn_ReleaseStaticDeadlines(const flyingRespawnState_t *state, int serverTime, flyingRespawnMovement_t *movement);
+/* Shift a non-zero absolute deadline by timeOffset (clamped to int range), leaving 0 unset. */
 int G_FlyingRespawn_ShiftDeadline(int deadline, int timeOffset);
 /* Only returns recorded movement steps when they are due; live input stays buffered. */
 qboolean G_FlyingRespawn_OverrideCmd(flyingRespawnState_t *state, int serverTime, usercmd_t *cmd);
@@ -149,19 +163,31 @@ qboolean G_FlyingRespawn_OverrideCmd(flyingRespawnState_t *state, int serverTime
 qboolean G_FlyingRespawn_TryCompleteValidatedReplay(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *actual, usercmd_t *cmd);
 /* Returns a ready-to-install contact snapshot with already shifted absolute timestamps. */
 qboolean G_FlyingRespawn_HandleStandstillRespawn(flyingRespawnState_t *state, int serverTime, flyingRespawnSnapshot_t *contact);
+/* Quantize commandTime on the source clock during replay so fixed-pmove step sizes match the recording. */
 int G_FlyingRespawn_QuantizeCmdTime(const flyingRespawnState_t *state, int commandTime, int quantumMs);
+/* Abort an active replay and return the buffered live command (or zeroed command) stamped with serverTime. */
 qboolean G_FlyingRespawn_CancelReplay(flyingRespawnState_t *state, int serverTime, usercmd_t *cmd);
+/* Copy movement, Force, weapon, and progress fields from playerState_t into flyingRespawnMovement_t. */
 void G_FlyingRespawn_ReadMovement(flyingRespawnMovement_t *movement, const playerState_t *ps, int movementStyle, int checkpoints, int courseID);
+/* Apply flyingRespawnMovement_t back onto playerState_t, shifting absolute timers by timeOffset. */
 void G_FlyingRespawn_WriteMovement(playerState_t *ps, const flyingRespawnMovement_t *movement, int timeOffset);
+/* Freeze the current pose (and rewind history when available) as the manual practice bookmark. */
 qboolean G_FlyingRespawn_CaptureManual(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
+/* Discard any captured or pending automatic checkpoint without touching manualSave. */
 void G_FlyingRespawn_ClearAutomaticCheckpoint(flyingRespawnState_t *state);
+/* Start playback of the frozen manual practice bookmark. */
 qboolean G_FlyingRespawn_BeginManualReplay(flyingRespawnState_t *state, int serverTime, qboolean practice);
 /* True once, after all recorded movement ran; caller may then restore the practice timer. */
 qboolean G_FlyingRespawn_FinishManualReplay(flyingRespawnState_t *state, int serverTime, qboolean practice);
+/* Complete a delayed checkpoint capture once serverTime reaches its post-contact release offset. */
 qboolean G_FlyingRespawn_FinalizeCheckpointCapture(flyingRespawnState_t *state, int serverTime, const flyingRespawnMovement_t *movement);
+/* Restart the secondary (no-respawn) run clock from baseMs at serverTime. */
 void G_FlyingRespawn_ResetSecondarySegment(flyingRespawnState_t *state, int serverTime, int baseMs);
+/* Return total elapsed milliseconds on the secondary (no-respawn) run clock at serverTime. */
 int G_FlyingRespawn_GetSecondaryElapsed(const flyingRespawnState_t *state, int serverTime);
+/* True if replay mismatch or diagnostic test replay invalidated the current run for ranking. */
 qboolean G_FlyingRespawn_IsRunInvalid(const flyingRespawnState_t *state);
+/* Return how many automatic checkpoint respawns have been triggered in the current run. */
 int G_FlyingRespawn_GetRespawnCount(const flyingRespawnState_t *state);
 
 #ifdef __cplusplus

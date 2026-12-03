@@ -7261,6 +7261,7 @@ static void Cmd_Launch_f(gentity_t *ent)
 	ent->client->pers.stats.displacementSamples = 0;//avg fix for standing in starttimer and /launch
 	ent->client->pers.stats.coopStarted = qtrue;
 	{
+		// /launch teleports and overrides velocity — start a new flying-respawn history boundary here
 		flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
 		flyingRespawnMovement_t movement;
 		if (state->automaticCheckpoint.pending) G_FlyingRespawn_ClearAutomaticCheckpoint(state);
@@ -7268,19 +7269,23 @@ static void Cmd_Launch_f(gentity_t *ent)
 			G_FlyingRespawn_Configure(state, g_flyingRespawnRewindMs.integer,
 				g_flyingRespawnReleaseOffsetMs.integer, g_flyingRespawnTestMode.integer);
 		if (ent->client->noclip || state->historyNoclip) {
+			// still in noclip or awaiting post-noclip movement — defer boundary seeding until normal movement resumes
 			state->historyNoclip = qtrue;
 		} else if (state->historyCapacity) {
+			// normal mode — seed a fresh history segment from the post-launch pose
 			G_FlyingRespawn_CaptureMovement(ent, &movement);
 			G_FlyingRespawn_StartHistorySegment(state, level.time, &movement);
 		}
 	}
 }
 
+/* Save the player's current pose and practice timer as a manual /respos bookmark. */
 static void Cmd_Savepos_f(gentity_t *ent)
 {
 	G_SavePosition(ent, qtrue);
 }
 
+/* True for connected, alive human racers on TEAM_FREE (permits noclip, e.g. for /addSavePoint). */
 static qboolean FlyingRespawnCommandRacer(gentity_t *ent)
 {
 	return ent->client && ent->client->pers.connected == CON_CONNECTED &&
@@ -7289,11 +7294,13 @@ static qboolean FlyingRespawnCommandRacer(gentity_t *ent)
 		ent->health > 0;
 }
 
+/* True for an alive human racer outside noclip (required for replay and respawn commands). */
 static qboolean FlyingRespawnCommandPlayer(gentity_t *ent)
 {
 	return FlyingRespawnCommandRacer(ent) && !ent->client->noclip;
 }
 
+/* Define or cancel a two-corner trigger box that auto-saves position when crossed. */
 static void Cmd_AddSavePoint_f(gentity_t *ent)
 {
 	clientPersistant_t *pers;
@@ -7318,11 +7325,13 @@ static void Cmd_AddSavePoint_f(gentity_t *ent)
 		return;
 	}
 	if (!pers->addSavePointPending) {
+		// first invocation — record corner 1 and wait for the opposite corner
 		VectorCopy(ent->client->ps.origin, pers->addSavePointFirst);
 		pers->addSavePointPending = qtrue;
 		trap->SendServerCommand(ent - g_entities, "print \"Savepoint corner marked. Move to the opposite corner and use /addSavePoint again, or use /addSavePoint cancel to cancel the pending definition.\n\"");
 		return;
 	}
+	// second invocation — build axis-aligned box and reject degenerate zero-thickness volumes
 	for (i = 0; i < 3; ++i) {
 		mins[i] = Q_min(pers->addSavePointFirst[i], ent->client->ps.origin[i]);
 		maxs[i] = Q_max(pers->addSavePointFirst[i], ent->client->ps.origin[i]);
@@ -7339,6 +7348,7 @@ static void Cmd_AddSavePoint_f(gentity_t *ent)
 	trap->SendServerCommand(ent - g_entities, "print \"Savepoint armed. Crossing it saves your position.\n\"");
 }
 
+/* Trigger automatic checkpoint flying respawn (or standstill hold if pressed again mid-replay). */
 static void Cmd_Respawn_f(gentity_t *ent)
 {
 	flyingRespawnState_t *state;
@@ -7347,6 +7357,7 @@ static void Cmd_Respawn_f(gentity_t *ent)
 		return;
 	}
 	state = &ent->client->pers.flyingRespawn;
+	// gate only new replays on active run / enable cvar / readiness; active replays accept second-press standstill
 	if (!state->replay.active && !ent->client->pers.stats.startTime) {
 		trap->SendServerCommand(ent - g_entities, "print \"respawn requires an active run.\n\"");
 		return;
@@ -7363,6 +7374,7 @@ static void Cmd_Respawn_f(gentity_t *ent)
 		trap->SendServerCommand(ent - g_entities, "print \"No checkpoint replay is available.\n\"");
 }
 
+/* Trigger a diagnostic replay over the last <ms> of rolling history when g_flyingRespawnTestMode is 1. */
 static void Cmd_Replaytest_f(gentity_t *ent)
 {
 	char arg[32], *end;
@@ -7381,6 +7393,7 @@ static void Cmd_Replaytest_f(gentity_t *ent)
 		trap->SendServerCommand(ent - g_entities, "print \"Replay test unavailable: wait for enough recorded history.\n\"");
 }
 
+/* Restore a manual /savepos bookmark via flying replay (practice mode only; second press snaps immediately). */
 static void Cmd_Respos_f(gentity_t *ent)
 {
 	if (!ent->client) return;

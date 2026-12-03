@@ -1435,10 +1435,12 @@ static QINLINE int GetTimeMS() {
 
 //void G_SoundPrivate( gentity_t *ent, int channel, int soundIndex );
 void G_UpdatePlaytime(int null, char *username, int seconds );
+/* Reset flying respawn for a new run using the map's largest checkpoint rewind and seed the start boundary. */
 static void FlyingRespawnTimerStart(gentity_t *player, qboolean beforeMovement)
 {
 	int i, mapRewindMs = 0;
 	flyingRespawnMovement_t movement;
+	// scan enabled checkpoints so history retention covers the largest mapper rewind override
 	for (i = MAX_CLIENTS; i < level.num_entities; ++i) {
 		gentity_t *checkpoint = &g_entities[i];
 		if (checkpoint->inuse && checkpoint->classname && !Q_stricmp(checkpoint->classname, "df_trigger_checkpoint") &&
@@ -1449,12 +1451,14 @@ static void FlyingRespawnTimerStart(gentity_t *player, qboolean beforeMovement)
 	if (G_FlyingRespawn_OnTimerStart(&player->client->pers.flyingRespawn, level.time,
 		g_flyingRespawnRewindMs.integer, g_flyingRespawnReleaseOffsetMs.integer,
 		g_flyingRespawnTestMode.integer, mapRewindMs) && !player->client->noclip) {
+		// seed run-start pose so early checkpoints shorten cleanly instead of failing for lack of history
 		G_FlyingRespawn_CaptureMovement(player, &movement);
 		G_FlyingRespawn_SeedStartBoundary(&player->client->pers.flyingRespawn, level.time,
 			&movement, beforeMovement);
 	}
 }
 
+/* Apply start-trigger targets, sound (live only), and speed-cap spawnflags during live runs or replay. */
 static void TimerStartRouteEffects(gentity_t *trigger, gentity_t *player, qboolean replay)
 {
 	if (player->client->ps.m_iVehicleNum) { //We are in a vehicle, so use the trigger on that instead maybe? or both..
@@ -1721,6 +1725,7 @@ void PrintRaceTime(char *username, char *playername, char *message, char *style,
 void IntegerToRaceName(int style, char *styleString, size_t styleStringSize);
 void TimeToString(int duration_ms, char *timeStr, size_t strSize);
 void G_AddRaceTime(char *account, char *courseName, int duration_ms, int style, int topspeed, int average, int clientNum, int awesomenoise, int worldrecordnoise); //should this be extern?
+/* True when the player (or their co-op partner) is still in flying respawn replay and cannot finish yet. */
 static qboolean FlyingRespawnFinishPending(const gentity_t *player)
 {
 	const gclient_t *client = player->client;
@@ -1947,6 +1952,7 @@ void TimerStop(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO T
 	//Set coopstarted to false?
 }
 
+/* Forward a checkpoint brush crossing to flying respawn (marking it disabled for reset brushes). */
 static void FlyingRespawnCheckpointTouch(gentity_t *trigger, gentity_t *player, qboolean disabled)
 {
 	flyingRespawnMovement_t movement;
@@ -1973,6 +1979,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		return;
 	flyingRespawn = &player->client->pers.flyingRespawn;
 	if (G_FlyingRespawn_IsExpectedCheckpointTouch(flyingRespawn, trigger->s.number)) {
+		// replay reached its own recorded checkpoint — restore recorded progress and confirm contact
 		flyingRespawnMovement_t movement;
 		G_FlyingRespawn_CaptureMovement(player, &movement);
 		G_FlyingRespawn_ApplyExpectedCheckpointProgress(flyingRespawn, &movement);
@@ -1983,6 +1990,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		/* No new capture, ordinary text, reset timer, or secondary-clock commit. */
 		return;
 	}
+	// never let a timer-reset checkpoint abort an active replay mid-approach
 	if (flyingRespawn->replay.active && (trigger->spawnflags & 2)) return;
 	if (player->client->pers.stats.startTime && trigger && trigger->spawnflags & 2) { //Instead of a checkpoint, make it reset their time (they went out of bounds or something)
 		FlyingRespawnCheckpointTouch(trigger, player, qtrue);
@@ -1994,6 +2002,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		return;
 	}
 	if (!(trigger->spawnflags & 4) && trigger->objective > 0 && ((player->client->pers.stats.checkpoints & trigger->objective) == trigger->objective)) {
+		// objective already collected — still allow flying respawn to capture this crossing
 		FlyingRespawnCheckpointTouch(trigger, player, qfalse);
 		return;
 	}
@@ -2019,6 +2028,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 	}
 
 	FlyingRespawnCheckpointTouch(trigger, player, qfalse);
+	// suppress normal checkpoint split announcements while a replay is running
 	if (flyingRespawn->replay.active) return;
 
 	if (player->client->pers.stats.startTime && (level.time - player->client->pers.stats.lastCheckpointTime > 1000)) { //make this more accurate with interp? or dosnt really matter ...

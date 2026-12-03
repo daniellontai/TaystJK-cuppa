@@ -1,6 +1,7 @@
 #include "g_local.h"
 #include <limits.h>
 
+/* Capture the player's current pose (and rewind history) plus active practice timer stats. */
 qboolean G_SavePosition(gentity_t *ent, qboolean announce)
 {
 	flyingRespawnMovement_t movement;
@@ -25,6 +26,7 @@ qboolean G_SavePosition(gentity_t *ent, qboolean announce)
 	timer.commandWallOffset = (int64_t)movement.commandTime - saveWall;
 	timer.running = ent->client->pers.stats.startTime != 0;
 	if (timer.running) {
+		// active run at savepos — record elapsed clocks and run stats to restore on /respos
 		timer.coopStarted = ent->client->pers.stats.coopStarted;
 		timer.elapsedMs = saveWall - ent->client->pers.stats.startTime;
 		timer.levelElapsedMs = level.time - ent->client->pers.stats.startLevelTime;
@@ -51,6 +53,7 @@ static int RestorePracticeTimer(gentity_t *ent, int rewindMs)
 	timer = &ent->client->pers.savePosTimer;
 	ent->client->pers.flyingRespawn.respawnCount = timer->respawnCount;
 	if (timer->running) {
+		// timer was running at savepos — shift clocks back by rewindMs so they match the saved time at GO
 		ent->client->pers.stats.coopStarted         = timer->coopStarted;
 		ent->client->pers.stats.startTime           = wall - timer->elapsedMs + rewindMs;
 		ent->client->pers.stats.startLevelTime      = level.time - timer->levelElapsedMs + rewindMs;
@@ -75,11 +78,13 @@ static int RestorePracticeTimer(gentity_t *ent, int rewindMs)
 	return wall;
 }
 
+/* Set practice clocks at manual replay start so the HUD counts toward the saved timestamp. */
 void G_PracticeBookmark_RestoreAtEntry(gentity_t *ent, int rewindMs)
 {
 	RestorePracticeTimer(ent, rewindMs);
 }
 
+/* Lock in exact saved practice clocks and wall-relative commandTime when manual replay hands off. */
 void G_PracticeBookmark_RestoreAtRelease(gentity_t *ent)
 {
 	int wall = RestorePracticeTimer(ent, 0);
