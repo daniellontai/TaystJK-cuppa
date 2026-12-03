@@ -123,6 +123,11 @@
 	g_allowRegistration			1=Allow registration. 2=also allow clan joining. 3=also allow clan creation
 	sv_pluginKey				0	
 	g_forceLogin				0//1=Force players to login in order to be ingame. 2=also block them from chatting until logging in.  3=also block them from renaming until logging in.
+	g_enableFlyingRespawn			1	//1=Enable flying checkpoint respawns (/respawn). 0=Reject new checkpoint replays.
+	g_flyingRespawnRewindMs			1500	//Default milliseconds before checkpoint/savepos contact to replay before GO. 0=Start at contact.
+	g_flyingRespawnReleaseOffsetMs	0	//Default milliseconds after checkpoint contact to replay before returning control at GO.
+	g_flyingRespawnTestMode			0	//1=Enable /replaytest <ms> diagnostic replay command (retains up to 30000 ms of history on new runs).
+	g_flyingRespawnFollowFallback	1	//0=Disabled. 1=Use wire-only PMF_FOLLOW during replay for vanilla clients without native prediction. 2=Force for all clients.
 
 
 #### Loggging/Recording 
@@ -294,6 +299,7 @@
 
 ## Server Game Commands 
 #### General 	
+	addSavePoint	//Define a two-corner trigger box that auto-saves position when crossed (/addSavePoint cancel cancels a pending corner).
 	ammotd		
 	amsay	
 	best 
@@ -322,7 +328,11 @@
 	rWorst
 	rRank
 	register	
+	replaytest		//Diagnostic replay of the last <ms> (0-30000) of recorded movement when g_flyingRespawnTestMode is 1 (invalidates run).
+	respawn			//Race mode: replay back through your latest captured checkpoint (press again mid-replay for a standstill hold until GO).
+	respos			//Practice mode: replay back to your /savepos bookmark (press again mid-replay to snap directly to the saved pose).
 	rocketchange		
+	savepos			//Save your current position, approach history, and practice timer as a manual /respos bookmark.
 	say_team_mod		
 	secretCourses
 	serverconfig	
@@ -616,6 +626,10 @@ objective - required checkpoint bitmask (used with REQUIRE_CHECKPOINTS)
 noise - sound it makes  
 objective - checkpoint #
 courseid - ID of the trigger to match it to a finish trigger (optional?)
+flyingrespawndisable - set `1` to disable flying respawn at this checkpoint (ordinary checkpoint still works)
+flyingrespawnrewind - ms before checkpoint contact to replay (non-negative; default inherits `g_flyingRespawnRewindMs`, `0` starts at contact)
+flyingrespawnrelease - ms after checkpoint contact to replay before returning control at GO (default inherits `g_flyingRespawnReleaseOffsetMs`, negative clamps to `0`)
+See `docs/Defrag Mapping Guide.md` for detailed flying respawn mapper instructions and world-state caveats.
 
 ### df_trigger_start
 noise - sound it makes  
