@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "g_local.h"
 #include "bg_saga.h"
 #include "g_unlagged.h"
+#include <limits.h>
 
 extern void Jedi_Cloak( gentity_t *self );
 extern void Jedi_Decloak( gentity_t *self );
@@ -3436,6 +3437,8 @@ qboolean CanFireGrapple( gentity_t *ent ) { // Adapt for new hold-to-use jetpack
 }
 
 void Cmd_RaceTele_f(gentity_t *ent, qboolean useForce);
+static qboolean FlyingRespawnPlayer(const gentity_t *ent);
+
 void ClientThink_real( gentity_t *ent ) {
 	gclient_t	*client;
 	pmove_t		pmove;
@@ -3446,8 +3449,12 @@ void ClientThink_real( gentity_t *ent ) {
 	qboolean	controlledByPlayer = qfalse;
 	qboolean	killJetFlags = qtrue;
 	qboolean	isFollowing;
+	usercmd_t	historyInput;
+	flyingRespawnMovement_t historyBoundary;
+	qboolean	captureHistoryBoundary = qfalse;
 
 	client = ent->client;
+	historyInput = client->pers.cmd;
 
 	if (ent->s.eType == ET_NPC)
 	{
@@ -3457,6 +3464,12 @@ void ClientThink_real( gentity_t *ent ) {
 	// don't think if the client is not yet connected (and thus not yet spawned in)
 	if (client->pers.connected != CON_CONNECTED && !isNPC) {
 		return;
+	}
+	if (FlyingRespawnPlayer(ent) && client->pers.flyingRespawn.historyNoclip &&
+		!client->noclip && !client->pers.flyingRespawn.replay.active) {
+		/* Keep state from before this command's non-idempotent processing. */
+		G_FlyingRespawn_CaptureMovement(ent, &historyBoundary);
+		captureHistoryBoundary = qtrue;
 	}
 
 	// This code was moved here from clientThink to fix a problem with g_synchronousClients
@@ -3781,17 +3794,17 @@ void ClientThink_real( gentity_t *ent ) {
 	
 	if (client->ps.stats[STAT_RACEMODE]) {//Is this really needed..
 		if (client->ps.stats[STAT_MOVEMENTSTYLE] == MV_OCPM) {
-			ucmd->serverTime = ((ucmd->serverTime + 7) / 8) * 8;
+			ucmd->serverTime = G_FlyingRespawn_QuantizeCmdTime(&client->pers.flyingRespawn, ucmd->serverTime, 8);
 		}
 		else {
 			if (msec < 3)
-				ucmd->serverTime = ((ucmd->serverTime + 2) / 3) * 3;//Integer math was making this bad, but is this even really needed? I guess for 125fps bhop height it is?
+				ucmd->serverTime = G_FlyingRespawn_QuantizeCmdTime(&client->pers.flyingRespawn, ucmd->serverTime, 3);//Integer math was making this bad, but is this even really needed? I guess for 125fps bhop height it is?
 			else if (msec > 16 && client->pers.practice)
-				ucmd->serverTime = ((ucmd->serverTime + 15) / 16) * 16;
+				ucmd->serverTime = G_FlyingRespawn_QuantizeCmdTime(&client->pers.flyingRespawn, ucmd->serverTime, 16);
 		}
 	}
 	else if (pmove_fixed.integer || client->pers.pmoveFixed)
-		ucmd->serverTime = ((ucmd->serverTime + pmove_msec.integer-1) / pmove_msec.integer) * pmove_msec.integer;
+		ucmd->serverTime = G_FlyingRespawn_QuantizeCmdTime(&client->pers.flyingRespawn, ucmd->serverTime, pmove_msec.integer);
 
 	if ((client->sess.sessionTeam != TEAM_SPECTATOR) && !client->ps.stats[STAT_RACEMODE] && ((g_movementStyle.integer >= MV_SIEGE && g_movementStyle.integer <= MV_WSW) || g_movementStyle.integer == MV_SP || g_movementStyle.integer == MV_SLICK || g_movementStyle.integer == MV_TRIBES || g_movementStyle.integer == MV_SURF)) { //Ok,, this should be like every frame, right??
 		client->sess.movementStyle = g_movementStyle.integer;
@@ -5153,6 +5166,21 @@ void ClientThink_real( gentity_t *ent ) {
 #endif
 	}
 
+	/* Noclip has ended: seed from the actual selected movement mode before
+	 * the first live step, retaining the unmodified execution input. */
+	if (captureHistoryBoundary) {
+		flyingRespawnState_t *state = &client->pers.flyingRespawn;
+		if (!state->historyCapacity)
+			G_FlyingRespawn_Configure(state, g_flyingRespawnRewindMs.integer,
+				g_flyingRespawnReleaseOffsetMs.integer, g_flyingRespawnTestMode.integer);
+		if (state->historyCapacity) {
+			/* Use the mode selected above, without repeating any mode policy. */
+			historyBoundary.pmType = client->ps.pm_type;
+			G_FlyingRespawn_StartHistorySegment(state, level.time, &historyBoundary);
+			G_FlyingRespawn_RecordExecutionCmd(state, level.time, &historyInput);
+			state->historyNoclip = qfalse;
+		}
+	}
 	Pmove (&pmove);
 
 	if (ent->client->solidHack)
@@ -5911,6 +5939,379 @@ void G_CheckClientTimeouts ( gentity_t *ent )
 	}
 }
 
+
+/* These hooks see only real player commands; substituted replay commands never re-enter history. */
+/* True for connected, non-NPC, non-spectator human racers eligible for flying respawn history/hooks. */
+static qboolean FlyingRespawnPlayer(const gentity_t *ent)
+{
+	return ent->client && ent->s.number < MAX_CLIENTS && ent->s.eType != ET_NPC &&
+		ent->client->pers.connected == CON_CONNECTED &&
+		ent->client->sess.sessionTeam != TEAM_SPECTATOR &&
+		ent->client->sess.raceMode;
+}
+
+/* Snapshot both playerState_t and server-only gclient_t movement/jetpack/haste fields. */
+void G_FlyingRespawn_CaptureMovement(gentity_t *ent, flyingRespawnMovement_t *movement)
+{
+	G_FlyingRespawn_ReadMovement(movement, &ent->client->ps, ent->client->sess.movementStyle,
+		ent->client->pers.stats.checkpoints, ent->client->pers.stats.courseID);
+	movement->jetPackDebReduce = ent->client->jetPackDebReduce;
+	movement->jetPackDebRecharge = ent->client->jetPackDebRecharge;
+	movement->overheatRechargeDebReduce = ent->client->overheatRechargeDebReduce;
+	movement->savedJumpLevel = ent->client->savedJumpLevel;
+	movement->fjDidJump = ent->client->fjDidJump;
+	movement->jetPackOn = ent->client->jetPackOn;
+	movement->persHaste = ent->client->pers.haste;
+}
+
+/* Restore movement, Force, jetpack, haste, style, and checkpoint progress onto gclient_t. */
+static void FlyingRespawnRestorePlayerState(gclient_t *client, const flyingRespawnSnapshot_t *snapshot, int timeOffset)
+{
+	G_FlyingRespawn_WriteMovement(&client->ps, &snapshot->movement, timeOffset);
+	client->jetPackDebReduce = G_FlyingRespawn_ShiftDeadline(snapshot->movement.jetPackDebReduce, timeOffset);
+	client->jetPackDebRecharge = G_FlyingRespawn_ShiftDeadline(snapshot->movement.jetPackDebRecharge, timeOffset);
+	client->overheatRechargeDebReduce = G_FlyingRespawn_ShiftDeadline(snapshot->movement.overheatRechargeDebReduce, timeOffset);
+	client->savedJumpLevel = snapshot->movement.savedJumpLevel;
+	client->fjDidJump = snapshot->movement.fjDidJump;
+	client->jetPackOn = snapshot->movement.jetPackOn;
+	client->pers.haste = snapshot->movement.persHaste;
+	client->sess.movementStyle = snapshot->movement.movementStyle;
+	client->pers.stats.checkpoints = snapshot->movement.checkpoints;
+	client->pers.stats.courseID = snapshot->movement.courseID;
+	/* Force limits remain owned by practice/maxforce, as with the old respos command. */
+	if (client->ps.fd.forcePower > client->ps.fd.forcePowerMax)
+		client->ps.fd.forcePower = client->ps.fd.forcePowerMax;
+}
+
+/* Synchronize entity spatial bounds/origin, toggle teleport bit to prevent lerp, and relink. */
+static void FlyingRespawnApplyRestoredEntityState(gentity_t *ent)
+{
+	gclient_t *client = ent->client;
+	client->ps.eFlags ^= EF_TELEPORT_BIT;
+	VectorCopy(client->ps.origin, ent->r.currentOrigin);
+	VectorCopy(client->ps.origin, client->oldOrigin);
+	client->oldFlags = client->ps.eFlags;
+	trap->LinkEntity((sharedEntity_t *)ent);
+}
+
+/* Install a recorded movement snapshot onto ent, shifting absolute timers by timeOffset. */
+void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot, int timeOffset)
+{
+	FlyingRespawnRestorePlayerState(ent->client, snapshot, timeOffset);
+	FlyingRespawnApplyRestoredEntityState(ent);
+}
+
+static void FlyingRespawnCountdown(gentity_t *ent);
+
+static void SavePointSyncOccupancy(gentity_t *ent);
+
+/* Recompute delta_angles so the player's current mouse angles align seamlessly with ps.viewangles. */
+static void FlyingRespawnRebaseView(gentity_t *ent)
+{
+	int i;
+	for (i = 0; i < 3; ++i)
+		ent->client->ps.delta_angles[i] = ANGLE2SHORT(ent->client->ps.viewangles[i]) - ent->client->pers.cmd.angles[i];
+}
+
+/* Hand control back to the player at GO: rebase view, align timestamps, start fresh history, and print GO. */
+static void FlyingRespawnRelease(gentity_t *ent, qboolean manual)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	flyingRespawnMovement_t movement;
+	if (state->replay.hasLiveCmd) ent->client->pers.cmd = state->replay.liveCmd;
+	FlyingRespawnRebaseView(ent);
+	ent->client->pers.cmd.weapon = ent->client->ps.weapon;
+	// for non-manual replays, avoid a large commandTime gap on the first live movement step
+	if (!manual && ent->client->ps.commandTime < level.time - 1) ent->client->ps.commandTime = level.time - 1;
+	ent->client->ps.eFlags &= ~EF_FLYING_RESPAWN;
+	// stamp pers.cmd.serverTime so the next live step advances monotonically past commandTime
+	if (!manual) ent->client->pers.cmd.serverTime = level.time > ent->client->ps.commandTime ? level.time : ent->client->ps.commandTime + 1;
+	else if (!state->replay.hasLiveCmd) ent->client->pers.cmd.serverTime = ent->client->ps.commandTime;
+	SavePointSyncOccupancy(ent);
+	G_FlyingRespawn_CaptureMovement(ent, &movement);
+	G_FlyingRespawn_StartHistorySegment(state, level.time, &movement);
+	trap->SendServerCommand(ent - g_entities, "cp \"^2GO!\"");
+}
+
+/* Release a manual /respos bookmark replay after restoring its saved practice clocks. */
+static void FlyingRespawnManualRelease(gentity_t *ent)
+{
+	G_PracticeBookmark_RestoreAtRelease(ent);
+	FlyingRespawnRelease(ent, qtrue);
+}
+
+/* Enter replay mode: set EF_FLYING_RESPAWN, buffer live cmd, seed frameCmd, and teleport to snapshot. */
+static void FlyingRespawnInstallReplayStartSnapshot(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	ent->client->ps.eFlags |= EF_FLYING_RESPAWN;
+	G_FlyingRespawn_BufferLiveCmd(state, &ent->client->pers.cmd);
+	G_FlyingRespawn_FrameCmd(state, level.time, &ent->client->pers.cmd);
+	G_FlyingRespawn_RestoreMovement(ent, snapshot, level.time - snapshot->serverTime);
+}
+
+/* Handle /respos: start manual bookmark replay, or snap immediately to the saved pose if already replaying it. */
+qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	if (state->replay.active) {
+		// second /respos during manual replay skips the approach and releases directly at the saved pose
+		if (!state->replay.manualReplay) return qfalse;
+		G_FlyingRespawn_CancelReplay(state, level.time, &ent->client->pers.cmd);
+		G_FlyingRespawn_RestoreMovement(ent, &state->manualSave.snapshot, level.time - state->manualSave.snapshot.serverTime);
+		FlyingRespawnManualRelease(ent);
+		return qtrue;
+	}
+	if (!G_FlyingRespawn_BeginManualReplay(state, level.time, ent->client->pers.practice)) return qfalse;
+	FlyingRespawnInstallReplayStartSnapshot(ent, &state->replay.selection.snapshot);
+	G_FlyingRespawn_ClearAutomaticCheckpoint(state);
+	G_PracticeBookmark_RestoreAtEntry(ent, state->manualSave.snapshot.serverTime - state->manualSave.start.serverTime);
+	FlyingRespawnCountdown(ent);
+	if (G_FlyingRespawn_FinishManualReplay(state, level.time, ent->client->pers.practice)) {
+		// zero-duration bookmark (no rewind approach) finishes immediately in the same tick
+		FlyingRespawnManualRelease(ent);
+	}
+	return qtrue;
+}
+
+/* Display a 3-2-1 centerprint countdown scaled across the replay's total duration. */
+static void FlyingRespawnCountdown(gentity_t *ent)
+{
+	const flyingRespawnReplay_t *replay = &ent->client->pers.flyingRespawn.replay;
+	int64_t duration = (int64_t)replay->releaseServerTime - replay->startServerTime;
+	int64_t remaining = (int64_t)replay->releaseServerTime - level.time;
+	if (remaining > 0 && duration > 0) {
+		int count = (int)((remaining * 3 + duration - 1) / duration);
+		trap->SendServerCommand(ent - g_entities, va("cp \"^3%d\"", count > 3 ? 3 : count));
+	}
+}
+
+/* Handle /respawn: start checkpoint replay, or switch an active replay into a standstill hold on second press. */
+qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	flyingRespawnSnapshot_t contact;
+	/* The enable cvar gates a new playback only; an active playback keeps its deadline. */
+	if (state->replay.active) {
+		// second /respawn during playback freezes the player at checkpoint contact until the original GO time
+		if (!G_FlyingRespawn_HandleStandstillRespawn(state, level.time, &contact)) return qfalse;
+		ent->client->ps.eFlags |= EF_FLYING_RESPAWN;
+		G_FlyingRespawn_FrameCmd(state, level.time, &ent->client->pers.cmd);
+		G_FlyingRespawn_RestoreMovement(ent, &contact, 0);
+		G_FlyingRespawn_AcknowledgeStaticInput(state, level.time, &ent->client->ps);
+		FlyingRespawnCountdown(ent);
+		return qtrue;
+	}
+	if (!G_FlyingRespawn_BeginCheckpointReplay(state, level.time, g_enableFlyingRespawn.integer != 0)) return qfalse;
+	FlyingRespawnInstallReplayStartSnapshot(ent, &state->replay.selection.snapshot);
+	FlyingRespawnCountdown(ent);
+	return qtrue;
+}
+
+/* Handle /replaytest: start a diagnostic replay from rolling history and install its start snapshot. */
+qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	if (g_flyingRespawnTestMode.integer != 1 || !G_FlyingRespawn_BeginTestReplay(state, level.time, durationMs)) return qfalse;
+	FlyingRespawnInstallReplayStartSnapshot(ent, &state->replay.selection.snapshot);
+	FlyingRespawnCountdown(ent);
+	return qtrue;
+}
+
+/* Intercept incoming live usercmds at ClientThink entry: buffer during replay or lazily configure history. */
+static void FlyingRespawnLiveInput(gentity_t *ent)
+{
+	flyingRespawnState_t *state;
+	if (!FlyingRespawnPlayer(ent)) {
+		// outside racemode or spectating — reclaim rolling ring memory once no replay owns it
+		if (ent->client && ent->s.number < MAX_CLIENTS && ent->s.eType != ET_NPC)
+			G_FlyingRespawn_ReleaseHistory(&ent->client->pers.flyingRespawn);
+		return;
+	}
+	state = &ent->client->pers.flyingRespawn;
+	if (state->replay.active) {
+		// replay owns movement: stash live input for view rebase/GO and substitute authoritative replay frameCmd
+		G_FlyingRespawn_BufferLiveCmd(state, &ent->client->pers.cmd);
+		G_FlyingRespawn_AcknowledgeStaticInput(state, level.time, &ent->client->ps);
+		G_FlyingRespawn_FrameCmd(state, level.time, &ent->client->pers.cmd);
+		return;
+	}
+	/* Run-start integration owns snapshotted defaults once its secondary segment runs. */
+	if (!state->historyCapacity || !state->secondaryRunning) {
+		if (!G_FlyingRespawn_Configure(state, g_flyingRespawnRewindMs.integer,
+			g_flyingRespawnReleaseOffsetMs.integer, g_flyingRespawnTestMode.integer)) return;
+	}
+}
+
+/* Return true when the player's origin is inside their armed /addSavePoint bounding box. */
+static qboolean SavePointContainsPlayer(const gentity_t *ent)
+{
+	const clientPersistant_t *pers = &ent->client->pers;
+	int i;
+	if (!pers->addSavePointArmed) return qfalse;
+	for (i = 0; i < 3; ++i)
+		if (ent->client->ps.origin[i] < pers->addSavePointMins[i] || ent->client->ps.origin[i] > pers->addSavePointMaxs[i]) return qfalse;
+	return qtrue;
+}
+
+/* Sync savepoint inside/outside edge tracking without firing (used after teleports or replay handoff). */
+static void SavePointSyncOccupancy(gentity_t *ent)
+{
+	ent->client->pers.addSavePointInside = SavePointContainsPlayer(ent);
+}
+
+/* Trigger an automatic /savepos on the outside-to-inside edge of the player's armed savepoint volume. */
+static void SavePointPostMovement(gentity_t *ent)
+{
+	clientPersistant_t *pers = &ent->client->pers;
+	qboolean inside;
+	if (!pers->addSavePointArmed) return;
+	inside = SavePointContainsPlayer(ent);
+	if (inside && !pers->addSavePointInside && G_SavePosition(ent, qfalse)) {
+		// crossed into savepoint volume — emit split feedback and notify player
+		raceFeedbackSample_t sample;
+		if (G_RaceFeedback_Sample(ent, &sample))
+			G_RaceFeedback_Send(ent, &sample, RACE_FEEDBACK_SAVEPOINT, 0, 7);
+		trap->SendServerCommand(ent - g_entities, "print \"Savepoint saved.\n\"");
+	}
+	pers->addSavePointInside = inside;
+}
+
+/* Record post-movement state into rolling history, finalize any delayed checkpoint, and check savepoints. */
+static void FlyingRespawnPostMovement(gentity_t *ent)
+{
+	flyingRespawnMovement_t movement;
+	flyingRespawnState_t *state;
+	if (!FlyingRespawnPlayer(ent)) return;
+	state = &ent->client->pers.flyingRespawn;
+	if (state->replay.active) return;
+	G_FlyingRespawn_CaptureMovement(ent, &movement);
+	G_FlyingRespawn_RecordState(state, level.time, &movement);
+	G_FlyingRespawn_FinalizeCheckpointCapture(state, level.time, &movement);
+	SavePointPostMovement(ent);
+}
+
+/* True if the player left the mode/state required by the active replay (practice, racemode, alive, non-noclip). */
+static qboolean FlyingRespawnReplayMustCancel(const gentity_t *ent)
+{
+	const flyingRespawnReplay_t *replay = &ent->client->pers.flyingRespawn.replay;
+	return (replay->manualReplay && !ent->client->pers.practice) ||
+		(!replay->manualReplay && (!ent->client->pers.stats.startTime || !ent->client->sess.raceMode)) ||
+		ent->health <= 0 || ent->client->noclip ||
+		ent->client->sess.sessionTeam == TEAM_SPECTATOR;
+}
+
+/* Abort an active replay, restore view/flags, and flag historyNoclip if noclip caused cancellation. */
+static void FlyingRespawnCancelActiveReplay(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	G_FlyingRespawn_CancelReplay(state, level.time, &ent->client->pers.cmd);
+	FlyingRespawnRebaseView(ent);
+	ent->client->ps.eFlags &= ~EF_FLYING_RESPAWN;
+	if (ent->client->noclip) state->historyNoclip = qtrue;
+	SavePointSyncOccupancy(ent);
+	// if cancellation was caused by leaving racemode or spectating, release rolling history immediately
+	if (!FlyingRespawnPlayer(ent)) G_FlyingRespawn_ReleaseHistory(state);
+}
+
+/* Execute all recorded replay commands whose rebased timestamps are due at level.time. */
+static void FlyingRespawnRunDueReplayCommands(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	while (G_FlyingRespawn_OverrideCmd(state, level.time, &ent->client->pers.cmd)) {
+		ClientThink_real(ent);
+	}
+}
+
+/* Re-apply late-tick shifted Force/jetpack deadlines and reset commandTime when releasing a static hold. */
+static void FlyingRespawnReleaseStaticReplay(gentity_t *ent, flyingRespawnMovement_t *actual)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	G_FlyingRespawn_ReleaseStaticDeadlines(state, level.time, actual);
+	G_FlyingRespawn_WriteMovement(&ent->client->ps, actual, 0);
+	ent->client->jetPackDebReduce = actual->jetPackDebReduce;
+	ent->client->jetPackDebRecharge = actual->jetPackDebRecharge;
+	ent->client->overheatRechargeDebReduce = actual->overheatRechargeDebReduce;
+	ent->client->ps.commandTime = level.time - 1;
+}
+
+/* Main movement wrapper around ClientThink_real: drives replay playback/handoff or records live steps. */
+static void FlyingRespawnThink(gentity_t *ent)
+{
+	flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+	if (state->replay.active) {
+		flyingRespawnMovement_t actual;
+		qboolean staticReplay = state->replay.staticReplay;
+		if (FlyingRespawnReplayMustCancel(ent)) {
+			// player died, spectated, entered noclip, or left the required mode — abort replay
+			FlyingRespawnCancelActiveReplay(ent);
+			return;
+		}
+		FlyingRespawnRunDueReplayCommands(ent);
+		if (state->replay.manualReplay) {
+			// practice bookmark replay — no determinism validation, release once deadline + cmds complete
+			if (!G_FlyingRespawn_FinishManualReplay(state, level.time, ent->client->pers.practice)) {
+				FlyingRespawnCountdown(ent);
+				return;
+			}
+			FlyingRespawnManualRelease(ent);
+		} else {
+			// checkpoint or /replaytest playback — validate final pose/clock/contact before GO handoff
+			G_FlyingRespawn_CaptureMovement(ent, &actual);
+			if (!G_FlyingRespawn_TryCompleteValidatedReplay(state, level.time, &actual, &ent->client->pers.cmd)) {
+				FlyingRespawnCountdown(ent);
+				return;
+			}
+			if (state->replay.mismatchCount)
+				trap->SendServerCommand(ent - g_entities, "print \"^3Flying respawn replay mismatch; this run will be invalid at finish.\n\"");
+			if (state->replay.testReplay)
+				trap->SendServerCommand(ent - g_entities, va("print \"Replay test: %d mismatches, origin error %.6f, velocity error %.6f.\n\"",
+					state->replay.mismatchCount, state->replay.maxOriginError, state->replay.maxVelocityError));
+			/* Static waiting runs no movement. Begin its first live step at this tick. */
+			if (staticReplay) {
+				FlyingRespawnReleaseStaticReplay(ent, &actual);
+			}
+			FlyingRespawnRelease(ent, qfalse);
+		}
+	}
+	if (FlyingRespawnPlayer(ent) && ent->client->noclip) {
+		// noclip breaks continuity: pause history recording and drop any pending delayed checkpoint
+		state->historyNoclip = qtrue;
+		if (state->automaticCheckpoint.pending) G_FlyingRespawn_ClearAutomaticCheckpoint(state);
+		ClientThink_real(ent);
+		SavePointPostMovement(ent);
+		return;
+	}
+	/* Capture the actual invocation, after synchronous/forced timestamp and input choices.
+	 * Coalesced receipts are never replayed as extra steps. */
+	if (FlyingRespawnPlayer(ent) && !state->historyNoclip)
+		G_FlyingRespawn_RecordExecutionCmd(state, level.time, &ent->client->pers.cmd);
+	ClientThink_real(ent);
+	if (!state->historyNoclip) FlyingRespawnPostMovement(ent);
+}
+
+/* Strip the wire-only PMF_FOLLOW fallback bit before server logic inspects ps.pm_flags. */
+void G_FlyingRespawn_ClearSnapshotFollowMask(gentity_t *ent)
+{
+	if (!ent || !ent->client || !ent->client->pers.flyingRespawnFollowMask) return;
+	ent->client->ps.pm_flags &= ~PMF_FOLLOW;
+	ent->client->pers.flyingRespawnFollowMask = qfalse;
+}
+
+/* Decide whether to set wire-only PMF_FOLLOW during replay based on cvar policy and client capability. */
+static qboolean FlyingRespawnShouldApplyFollowMask(const gentity_t *ent)
+{
+	const gclient_t *client;
+	if (!ent || !ent->client || ent->s.eType == ET_NPC) return qfalse;
+	client = ent->client;
+	if (!client->pers.flyingRespawn.replay.active) return qfalse;
+	if (client->sess.sessionTeam == TEAM_SPECTATOR) return qfalse;
+	// 0 = disabled, 1 = vanilla clients only, >=2 = force for all clients
+	if (g_flyingRespawnFollowFallback.integer <= 0) return qfalse;
+	if (g_flyingRespawnFollowFallback.integer == 1 && client->pers.flyingRespawnNativeClient) return qfalse;
+	return qtrue;
+}
+
 /*
 ==================
 ClientThink
@@ -5921,6 +6322,7 @@ A new command has arrived from the client
 void ClientThink( int clientNum, usercmd_t *ucmd ) {
 	gentity_t *ent;
 	ent = g_entities + clientNum;
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
 	if (clientNum < MAX_CLIENTS)
 	{
 		trap->GetUsercmd( clientNum, &ent->client->pers.cmd );
@@ -5934,6 +6336,8 @@ void ClientThink( int clientNum, usercmd_t *ucmd ) {
 	{
 		ent->client->pers.cmd = *ucmd; //Somehow this crashes the server if you try to board a vehicle without it having spawned yet...? somtimes?
 	}
+
+	FlyingRespawnLiveInput(ent);
 
 /* 	This was moved to clientthink_real, but since its sort of a risky change i left it here for
     now as a more concrete reference - BSD
@@ -5962,12 +6366,12 @@ void ClientThink( int clientNum, usercmd_t *ucmd ) {
 	}
 */
 	if ( !(ent->r.svFlags & SVF_BOT) && !g_synchronousClients.integer ) {
-		ClientThink_real( ent );
+		FlyingRespawnThink( ent );
 	}
 	// vehicles are clients and when running synchronous they still need to think here
 	// so special case them.
 	else if ( clientNum >= MAX_CLIENTS ) {
-		ClientThink_real( ent );
+		FlyingRespawnThink( ent );
 	}
 
 /*	This was moved to clientthink_real, but since its sort of a risky change i left it here for
@@ -6010,11 +6414,19 @@ static void ForceClientUpdate(gentity_t *ent) {
 	//Get rid of deadstops caused by lag (set their upmove to their last upmove) ..apparently this was really annoying for some people with bad net
 	//Still fixes the problem of lagging through triggers, or freezing midair etc..
 
-	ClientThink_real( ent );
+	FlyingRespawnThink( ent );
 }
 
 void G_RunClient( gentity_t *ent ) {
 	qboolean forceUpdateRate = qfalse;
+	if (!ent->client->pers.flyingRespawn.replay.active)
+		ent->client->ps.eFlags &= ~EF_FLYING_RESPAWN;
+
+	if (ent->client->pers.flyingRespawn.replay.active) {
+		// replay drives movement directly on server ticks, bypassing AFK/trigger/demo/lag-forcing logic
+		FlyingRespawnThink(ent);
+		return;
+	}
 
 	//If racemode , do forceclientupdaterate hardcoded at like 4/5 hz ?
 
@@ -6100,7 +6512,7 @@ void G_RunClient( gentity_t *ent ) {
 		return;
 	}
 	ent->client->pers.cmd.serverTime = level.time;
-	ClientThink_real( ent );
+	FlyingRespawnThink( ent );
 }
 
 
@@ -6184,6 +6596,8 @@ void ClientEndFrame( gentity_t *ent ) {
 	{
 		isNPC = qtrue;
 	}
+
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
 
 	if ( ent->client->sess.sessionTeam == TEAM_SPECTATOR ) {
 		SpectatorClientEndFrame( ent );
@@ -6310,6 +6724,12 @@ void ClientEndFrame( gentity_t *ent ) {
 
 
 	G_StoreTrail( ent );
+	/* Wire-only PMF_FOLLOW switches unmodified clients to authoritative snapshot
+	 * interpolation during replay; cleared before every server entry point. */
+	if (FlyingRespawnShouldApplyFollowMask(ent) && !(ent->client->ps.pm_flags & PMF_FOLLOW)) {
+		ent->client->ps.pm_flags |= PMF_FOLLOW;
+		ent->client->pers.flyingRespawnFollowMask = qtrue;
+	}
 	// set the bit for the reachability area the client is currently in
 //	i = trap->AAS_PointReachabilityAreaIndex( ent->client->ps.origin );
 //	ent->client->areabits[i >> 3] |= 1 << (i & 7);

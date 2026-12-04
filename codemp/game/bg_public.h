@@ -546,6 +546,9 @@ extern int bgForcePowerCost[NUM_FORCE_POWERS][NUM_FORCE_POWER_LEVELS];
 #define JAPRO_PLUGIN_CENTERMUZZLE			(1<<27)
 #define JAPRO_PLUGIN_CONSOLECP				(1<<28)
 
+// TaystJK cgame capability bit for native EF_FLYING_RESPAWN handling.
+#define TAYSTJK_CGFLAG_FLYING_RESPAWN		(1<<1)
+
 #define _SPPHYSICS 1
 #define _COOP 1
 typedef enum //movementstyle enum
@@ -777,7 +780,7 @@ typedef enum {
 #define EF_ALT_FIRING			(1<<10)		// for alt-fires, mostly for lightning guns though
 #define	EF_JETPACK_ACTIVE		(1<<11)		//jetpack is activated
 
-#define EF_NOT_USED_1			(1<<12)		// not used
+#define EF_FLYING_RESPAWN		(1<<12)
 
 #define	EF_TALK					(1<<13)		// draw a talk balloon
 #define	EF_CONNECTION			(1<<14)		// draw a connection trouble sprite

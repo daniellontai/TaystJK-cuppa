@@ -362,6 +362,8 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	// initialize all clients for this game
 	level.maxclients = sv_maxclients.integer;
 	memset( g_clients, 0, MAX_CLIENTS * sizeof(g_clients[0]) );
+	for (i = 0; i < MAX_CLIENTS; i++)
+		G_FlyingRespawn_InitClient(&g_clients[i].pers.flyingRespawn);
 	level.clients = g_clients;
 
 	// set client fields on player ents
@@ -575,6 +577,9 @@ void G_ShutdownGame( int restart ) {
 
 //	trap->Print ("==== ShutdownGame ====\n");
 
+	for (i = 0; i < MAX_CLIENTS; i++)
+		G_FlyingRespawn_FreeClient(&g_clients[i].pers.flyingRespawn);
+	i = 0;
 	G_CleanAllFakeClients(); //get rid of dynamically allocated fake client structs.
 
 	BG_ClearAnimsets(); //free all dynamic allocations made through the engine
@@ -3593,6 +3598,12 @@ void G_RunFrame( int levelTime ) {
 
 	static int lastMsgTime = 0;//OSP: pause
 
+	for ( i = 0; i < level.maxclients; i++ ) {
+		if ( g_entities[i].inuse && g_entities[i].client ) {
+			G_FlyingRespawn_ClearSnapshotFollowMask( &g_entities[i] );
+		}
+	}
+
 	if (!level.numVotingClients && g_autoQuit.integer) {
 		if (levelTime > g_autoQuit.integer * 24 * 60 * 60 * 1000) {//X days
 			//Where to do this other than runframe.. something thats called like every 1 second?
@@ -4080,9 +4091,14 @@ void G_RunFrame( int levelTime ) {
 
 #endif
 #if 1
-			if (ent->client->sess.movementStyle == MV_TRIBES) {//Tribes jetpack
+			if (ent->client->pers.flyingRespawn.replay.active && ent->client->pers.flyingRespawn.replay.staticReplay) {
+				/* Static playback freezes fuel, Force drain, and recharge deadlines until GO. */
+			}
+			else if (ent->client->sess.movementStyle == MV_TRIBES) {//Tribes jetpack
 				if (ent->client->ps.eFlags & EF_JETPACK_ACTIVE) {
-					if (ent->client->jetPackDebReduce < level.time) //ent->client->jetPackDebReduce can be negative or 0 or ?
+					/* Tribes drains Force here, before WP_ForcePowersUpdate. Static
+					 * playback owns both the frozen Force value and its drain deadline. */
+					if (ent->client->jetPackDebReduce < level.time)
 					{
 						if (ent->client->pers.tribesClass == 3 ) //Heavy
 							ent->client->ps.fd.forcePower -= 8;

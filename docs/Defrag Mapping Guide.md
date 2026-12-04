@@ -60,6 +60,28 @@ Try to make use of noise, message, etc fields on the triggers.  If you have mult
 **New/modified entities:**
 See here https://github.com/videoP/jaPRO/blob/master/scripts/japro_entities.def
 
+**Flying respawn checkpoints:**
+
+`df_trigger_checkpoint` enables `/respawn` by default. It captures the run immediately before the checkpoint and replays the recorded movement through it, then returns control at `GO!`. The official race timer continues throughout; it is never rewound. A second `/respawn` during the preparation switches to a stationary checkpoint pose with zero velocity, keeping the original `GO!` deadline and counting as the same respawn. The `3`, `2`, `1`, `^2GO!` countdown divides the replay duration into thirds, even for a replay shorter than three seconds. Live movement, jump, and view input held during preparation takes effect at `GO!`.
+
+The following entity keys use integer milliseconds for all timing values:
+
+| Key | Default | Behavior |
+| --- | --- | --- |
+| `flyingrespawndisable` | `0` | Set exactly `1` to disable flying respawn at this checkpoint. The ordinary checkpoint still works. |
+| `flyingrespawnrewind` | Inherit `g_flyingRespawnRewindMs`, default `1500` | Non-negative time before checkpoint contact to replay. `0` starts at contact. Invalid or negative values inherit the server default. |
+| `flyingrespawnrelease` | Inherit `g_flyingRespawnReleaseOffsetMs`, default `0` | Non-negative time after checkpoint contact to replay before returning control. Negative values clamp to `0`; invalid values inherit the server default. |
+
+For example, `flyingrespawnrewind 1500` and `flyingrespawnrelease 500` replay approximately 2000 ms of recorded movement: 1500 ms before contact and 500 ms after it. A positive release offset first leaves the new checkpoint **pending** while the player records that post-checkpoint movement. `/respawn` is unavailable until this capture is ready; rejection prints to the console without replacing the countdown. Sampling can extend the interval to the next recorded movement step. Each later checkpoint contact immediately replaces the previous target, including when the new checkpoint is pending or disabled. There is no fallback to an older checkpoint.
+
+After a respawn, recording starts a new continuous segment at `GO!`. A checkpoint reached within the rewind window uses that shorter segment; it cannot combine the failed attempt's old position with the new attempt's commands.
+
+Server timing defaults are captured when a run starts, including both participants when a co-op start resets their shared run. `g_enableFlyingRespawn` defaults to `1`; setting it to `0` rejects new checkpoint replays. `g_flyingRespawnTestMode` defaults to `0` and enables the diagnostic `/replaytest <milliseconds>` command when set to `1`, with a maximum interval of 30000 ms. Start a new run after enabling test mode to retain that much history. During a diagnostic replay, `/respawn` switches to a static pose at the diagnostic segment's endpoint, preserving its release deadline and the map checkpoint. Diagnostic replays never submit results or add a respawn count. `g_flyingRespawnFollowFallback` defaults to `1`, sending a wire-only `PMF_FOLLOW` flag during replay so unmodified clients interpolate smoothly instead of mispredicting (`0` disables, `2` forces for all clients).
+
+Flying respawn restores the player's movement and Force state, not the shared world. Set `flyingrespawndisable 1` on checkpoints whose replay depends on changing movers, breakables, shared doors, one-shot target chains, or other world state that cannot safely repeat. Test the approach and release interval in every supported movement style; replaying a target chain does not rewind that chain's world effects.
+
+`/savepos` is an independent practice bookmark, `/addSavePoint` (and `/addSavePoint cancel`) defines a private two-corner trigger box that auto-saves position when crossed, and `/respos` restores the bookmark in practice (pressing `/respos` again mid-replay snaps directly to the saved pose). These commands do not replace the map checkpoint. At completion the normal public result remains unchanged, followed by a private `no-respawn` time and respawn count for the finisher. Valid respawned personal bests keep their count in `LocalRun.respawn_count`; this metadata does not change ranking. A movement/Force mismatch makes the run unranked and stores a diagnostic row in `LocalRunInvalid` with `invalid = 1`, leaving valid personal bests and Secret Course results intact. Co-op completion waits while either participant's replay is active; touch the finish again after validation. Co-op completion shares eligibility: a diagnostic replay by either partner suppresses both results, while a mismatch by either partner excludes both results from ranking and audits both logged-in participants.
+
 **Examples:**
 Challenge style map: https://www.youtube.com/watch?v=NqDdeNQkCjI
 

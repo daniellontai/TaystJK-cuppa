@@ -5827,6 +5827,7 @@ void Cmd_Aminfo_f(gentity_t *ent)
 		}
 		Q_strcat(buf, sizeof(buf), "+button13 (dodge/dash/walljump)");
 		trap->SendServerCommand(ent-g_entities, va("print \"%s\n\"", buf));
+		trap->SendServerCommand(ent-g_entities, "print \"   ^3Respawn & practice: ^7/savepos (practice bookmark), /addSavePoint, /respos (practice), /respawn (map checkpoint)\n\"");
 	}
 
 	Q_strncpyz(buf, "   ^3Emote commands: ", sizeof(buf));
@@ -7178,6 +7179,10 @@ static void Cmd_Launch_f(gentity_t *ent)
 		trap->SendServerCommand( ent-g_entities, "print \"Usage: /launch <speed> or /launch <x y z yaw xyspeed zspeed>\n\"" );
 		return;
 	}
+	if (ent->client->pers.flyingRespawn.replay.active) {
+		trap->SendServerCommand(ent-g_entities, "print \"Cannot launch during replay.\n\"");
+		return;
+	}
 
 	if (trap->Argc() == 2) {
 		int xyspeed;
@@ -7248,98 +7253,163 @@ static void Cmd_Launch_f(gentity_t *ent)
 	if (frameTime > 16)
 		frameTime = 16;
 	ent->client->pers.stats.startTime = trap->Milliseconds() + frameTime; //Set their timer as now..
+	ent->client->pers.stats.startLevelTime = level.time;
 	ent->client->ps.duelTime = level.time;
 	ent->client->pers.startLag = trap->Milliseconds() - level.frameStartTime + level.time - ent->client->pers.cmd.serverTime; //use level.previousTime?
 
 	ent->client->pers.stats.displacement = 0;
 	ent->client->pers.stats.displacementSamples = 0;//avg fix for standing in starttimer and /launch
 	ent->client->pers.stats.coopStarted = qtrue;
+	{
+		// /launch teleports and overrides velocity — start a new flying-respawn history boundary here
+		flyingRespawnState_t *state = &ent->client->pers.flyingRespawn;
+		flyingRespawnMovement_t movement;
+		if (state->automaticCheckpoint.pending) G_FlyingRespawn_ClearAutomaticCheckpoint(state);
+		if (!state->historyCapacity)
+			G_FlyingRespawn_Configure(state, g_flyingRespawnRewindMs.integer,
+				g_flyingRespawnReleaseOffsetMs.integer, g_flyingRespawnTestMode.integer);
+		if (ent->client->noclip || state->historyNoclip) {
+			// still in noclip or awaiting post-noclip movement — defer boundary seeding until normal movement resumes
+			state->historyNoclip = qtrue;
+		} else if (state->historyCapacity) {
+			// normal mode — seed a fresh history segment from the post-launch pose
+			G_FlyingRespawn_CaptureMovement(ent, &movement);
+			G_FlyingRespawn_StartHistorySegment(state, level.time, &movement);
+		}
+	}
 }
 
+/* Save the player's current pose and practice timer as a manual /respos bookmark. */
 static void Cmd_Savepos_f(gentity_t *ent)
 {
-	if (!ent->client)
-		return;
-
-	if (!ent->client->pers.practice) {
-		trap->SendServerCommand(ent - g_entities, "print \"savepos is only available in practice mode.\n\"");
-		return;
-	}
-
-	if (ent->client->noclip) {
-		trap->SendServerCommand(ent - g_entities, "print \"Can't save position during noclip.\n\"");
-		return;
-	}
-
-	if (ent->health <= 0) {
-		trap->SendServerCommand(ent - g_entities, "print \"You must be alive to save position.\n\"");
-		return;
-	}
-
-	VectorCopy(ent->client->ps.origin,     ent->client->pers.savePosPosition);
-	VectorCopy(ent->client->ps.velocity,   ent->client->pers.savePosVelocity);
-	VectorCopy(ent->client->ps.viewangles, ent->client->pers.savePosAngle);
-	ent->client->pers.savePosForce = ent->client->ps.fd.forcePower;
-
-	if (ent->client->pers.stats.startTime) {
-		ent->client->pers.savePosTimerElapsed        = trap->Milliseconds() - ent->client->pers.stats.startTime;
-		ent->client->pers.savePosLevelTimeElapsed    = level.time - ent->client->pers.stats.startLevelTime;
-		ent->client->pers.savePosStartLag            = ent->client->pers.startLag;
-		ent->client->pers.savePosDisplacement        = ent->client->pers.stats.displacement;
-		ent->client->pers.savePosDisplacementSamples = ent->client->pers.stats.displacementSamples;
-		ent->client->pers.savePosTopSpeed            = ent->client->pers.stats.topSpeed;
-		ent->client->pers.savePosCheckpoints         = ent->client->pers.stats.checkpoints;
-	} else {
-		ent->client->pers.savePosTimerElapsed = 0;
-	}
-
-	ent->client->pers.savePosUsed = qtrue;
-	trap->SendServerCommand(ent - g_entities, "print \"Position saved.\n\"");
+	G_SavePosition(ent, qtrue);
 }
 
+/* True for connected, alive human racers on TEAM_FREE (permits noclip, e.g. for /addSavePoint). */
+static qboolean FlyingRespawnCommandRacer(gentity_t *ent)
+{
+	return ent->client && ent->client->pers.connected == CON_CONNECTED &&
+		ent->client->sess.raceMode && ent->client->sess.sessionTeam == TEAM_FREE &&
+		!(ent->r.svFlags & SVF_BOT) && ent->s.eType != ET_NPC &&
+		ent->health > 0;
+}
+
+/* True for an alive human racer outside noclip (required for replay and respawn commands). */
+static qboolean FlyingRespawnCommandPlayer(gentity_t *ent)
+{
+	return FlyingRespawnCommandRacer(ent) && !ent->client->noclip;
+}
+
+/* Define or cancel a two-corner trigger box that auto-saves position when crossed. */
+static void Cmd_AddSavePoint_f(gentity_t *ent)
+{
+	clientPersistant_t *pers;
+	vec3_t mins, maxs;
+	int i;
+	char arg[16];
+	if (!FlyingRespawnCommandRacer(ent)) {
+		trap->SendServerCommand(ent - g_entities, "print \"addSavePoint requires an alive racer.\n\"");
+		return;
+	}
+	pers = &ent->client->pers;
+	if (trap->Argc() == 2) {
+		trap->Argv(1, arg, sizeof(arg));
+		if (!Q_stricmp(arg, "cancel") && pers->addSavePointPending) {
+			pers->addSavePointPending = qfalse;
+			trap->SendServerCommand(ent - g_entities, "print \"Savepoint corner cancelled.\n\"");
+			return;
+		}
+	}
+	if (trap->Argc() != 1) {
+		trap->SendServerCommand(ent - g_entities, "print \"Usage: /addSavePoint [cancel]\n\"");
+		return;
+	}
+	if (!pers->addSavePointPending) {
+		// first invocation — record corner 1 and wait for the opposite corner
+		VectorCopy(ent->client->ps.origin, pers->addSavePointFirst);
+		pers->addSavePointPending = qtrue;
+		trap->SendServerCommand(ent - g_entities, "print \"Savepoint corner marked. Move to the opposite corner and use /addSavePoint again, or use /addSavePoint cancel to cancel the pending definition.\n\"");
+		return;
+	}
+	// second invocation — build axis-aligned box and reject degenerate zero-thickness volumes
+	for (i = 0; i < 3; ++i) {
+		mins[i] = Q_min(pers->addSavePointFirst[i], ent->client->ps.origin[i]);
+		maxs[i] = Q_max(pers->addSavePointFirst[i], ent->client->ps.origin[i]);
+		if (mins[i] == maxs[i]) {
+			trap->SendServerCommand(ent - g_entities, "print \"Savepoint needs volume on all three axes. Move to a different corner and use /addSavePoint again, or use /addSavePoint cancel to cancel the pending definition.\n\"");
+			return;
+		}
+	}
+	VectorCopy(mins, pers->addSavePointMins);
+	VectorCopy(maxs, pers->addSavePointMaxs);
+	pers->addSavePointPending = qfalse;
+	pers->addSavePointArmed = qtrue;
+	pers->addSavePointInside = qfalse;
+	trap->SendServerCommand(ent - g_entities, "print \"Savepoint armed. Crossing it saves your position.\n\"");
+}
+
+/* Trigger automatic checkpoint flying respawn (or standstill hold if pressed again mid-replay). */
+static void Cmd_Respawn_f(gentity_t *ent)
+{
+	flyingRespawnState_t *state;
+	if (!FlyingRespawnCommandPlayer(ent)) {
+		trap->SendServerCommand(ent - g_entities, "print \"respawn requires an alive racer outside noclip.\n\"");
+		return;
+	}
+	state = &ent->client->pers.flyingRespawn;
+	// gate only new replays on active run / enable cvar / readiness; active replays accept second-press standstill
+	if (!state->replay.active && !ent->client->pers.stats.startTime) {
+		trap->SendServerCommand(ent - g_entities, "print \"respawn requires an active run.\n\"");
+		return;
+	}
+	if (!state->replay.active && !g_enableFlyingRespawn.integer) {
+		trap->SendServerCommand(ent - g_entities, "print \"Flying respawn is disabled.\n\"");
+		return;
+	}
+	if (!state->replay.active && state->automaticCheckpoint.pending) {
+		trap->SendServerCommand(ent - g_entities, "print \"Checkpoint replay is not ready yet.\n\"");
+		return;
+	}
+	if (!G_FlyingRespawn_HandleCheckpointRespawn(ent))
+		trap->SendServerCommand(ent - g_entities, "print \"No checkpoint replay is available.\n\"");
+}
+
+/* Trigger a diagnostic replay over the last <ms> of rolling history when g_flyingRespawnTestMode is 1. */
+static void Cmd_Replaytest_f(gentity_t *ent)
+{
+	char arg[32], *end;
+	long duration;
+	if (!FlyingRespawnCommandPlayer(ent) || !ent->client->pers.stats.startTime || g_flyingRespawnTestMode.integer != 1) {
+		trap->SendServerCommand(ent - g_entities, "print \"replaytest requires an active run and g_flyingRespawnTestMode 1.\n\"");
+		return;
+	}
+	trap->Argv(1, arg, sizeof(arg));
+	duration = strtol(arg, &end, 10);
+	if (trap->Argc() != 2 || !*arg || *end || duration < 0 || duration > FLYING_RESPAWN_MAX_TEST_MS) {
+		trap->SendServerCommand(ent - g_entities, "print \"Usage: replaytest <milliseconds: 0-30000>\n\"");
+		return;
+	}
+	if (!G_FlyingRespawn_HandleTestReplay(ent, (int)duration))
+		trap->SendServerCommand(ent - g_entities, "print \"Replay test unavailable: wait for enough recorded history.\n\"");
+}
+
+/* Restore a manual /savepos bookmark via flying replay (practice mode only; second press snaps immediately). */
 static void Cmd_Respos_f(gentity_t *ent)
 {
-	if (!ent->client)
-		return;
-
+	if (!ent->client) return;
 	if (!ent->client->pers.practice) {
 		trap->SendServerCommand(ent - g_entities, "print \"respos is only available in practice mode.\n\"");
 		return;
 	}
-
-	if (ent->client->noclip) {
-		trap->SendServerCommand(ent - g_entities, "print \"Can't restore position during noclip.\n\"");
+	if (!FlyingRespawnCommandPlayer(ent)) {
+		trap->SendServerCommand(ent - g_entities, "print \"respos requires an alive racer outside noclip.\n\"");
 		return;
 	}
-
-	if (!ent->client->pers.savePosUsed) {
+	if (!ent->client->pers.flyingRespawn.manualSave.valid) {
 		trap->SendServerCommand(ent - g_entities, "print \"Cannot restore position: none saved.\n\"");
 		return;
 	}
-
-	VectorCopy(ent->client->pers.savePosPosition, ent->client->ps.origin);
-	VectorCopy(ent->client->pers.savePosVelocity, ent->client->ps.velocity);
-	SetClientViewAngle(ent, ent->client->pers.savePosAngle);
-	ent->client->ps.eFlags ^= EF_TELEPORT_BIT;
-	ent->client->ps.fd.forcePower = ent->client->pers.savePosForce < ent->client->ps.fd.forcePowerMax ? ent->client->pers.savePosForce : ent->client->ps.fd.forcePowerMax;
-
-	if (ent->client->pers.savePosTimerElapsed) {
-		ent->client->pers.stats.startTime           = trap->Milliseconds() - ent->client->pers.savePosTimerElapsed;
-		ent->client->pers.stats.startLevelTime      = level.time - ent->client->pers.savePosLevelTimeElapsed;
-		ent->client->pers.startLag                  = ent->client->pers.savePosStartLag;
-		ent->client->pers.stats.displacement        = ent->client->pers.savePosDisplacement;
-		ent->client->pers.stats.displacementSamples = ent->client->pers.savePosDisplacementSamples;
-		ent->client->pers.stats.topSpeed            = ent->client->pers.savePosTopSpeed;
-		ent->client->pers.stats.checkpoints         = ent->client->pers.savePosCheckpoints;
-		ent->client->pers.stats.lastCheckpointTime  = 0;
-		ent->client->ps.duelTime                    = level.time - ent->client->pers.savePosLevelTimeElapsed;
-	} else {
-		// timer was not running at savepos — clear any run that started after the save
-		// (can't use ResetSpecificPlayerTimers: it clears velocity and overrides force for some styles)
-		ent->client->pers.stats.startTime      = 0;
-		ent->client->pers.stats.startLevelTime = 0;
-		ent->client->ps.duelTime               = 0;
-	}
+	G_FlyingRespawn_HandleRespos(ent);
 }
 
 static void Cmd_MaxForce_f(gentity_t *ent)
@@ -9224,7 +9294,10 @@ command_t commands[] = {
 	{ "register",			Cmd_ACRegister_f,			CMD_NOINTERMISSION },
 
 
+	{ "replaytest",			Cmd_Replaytest_f,			CMD_NOINTERMISSION },
+	{ "respawn",				Cmd_Respawn_f,				CMD_NOINTERMISSION },
 	{ "respos",				Cmd_Respos_f,				CMD_NOINTERMISSION },
+	{ "addSavePoint",			Cmd_AddSavePoint_f,			CMD_NOINTERMISSION },
 
 	{ "rfind",				Cmd_DFFind_f,				CMD_NOINTERMISSION },
 	{ "rhardest",			Cmd_DFHardest_f,			CMD_NOINTERMISSION },
@@ -9298,6 +9371,7 @@ void ClientCommand( int clientNum ) {
 		G_SecurityLogPrintf( "ClientCommand(%d) without an active connection\n", clientNum );
 		return;		// not fully in game yet
 	}
+	G_FlyingRespawn_ClearSnapshotFollowMask( ent );
 
 	trap->Argv( 0, cmd, sizeof( cmd ) );
 

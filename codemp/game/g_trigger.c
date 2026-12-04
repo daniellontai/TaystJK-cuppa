@@ -1435,6 +1435,73 @@ static QINLINE int GetTimeMS() {
 
 //void G_SoundPrivate( gentity_t *ent, int channel, int soundIndex );
 void G_UpdatePlaytime(int null, char *username, int seconds );
+/* Reset flying respawn for a new run using the map's largest checkpoint rewind and seed the start boundary. */
+static void FlyingRespawnTimerStart(gentity_t *player, qboolean beforeMovement)
+{
+	int i, mapRewindMs = 0;
+	flyingRespawnMovement_t movement;
+	if (!player->client->sess.raceMode) return;
+	// scan enabled checkpoints so history retention covers the largest mapper rewind override
+	for (i = MAX_CLIENTS; i < level.num_entities; ++i) {
+		gentity_t *checkpoint = &g_entities[i];
+		if (checkpoint->inuse && checkpoint->classname && !Q_stricmp(checkpoint->classname, "df_trigger_checkpoint") &&
+			!checkpoint->flyingRespawnCheckpoint.disabled && checkpoint->flyingRespawnCheckpoint.hasRewind &&
+			checkpoint->flyingRespawnCheckpoint.rewindMs > mapRewindMs)
+			mapRewindMs = checkpoint->flyingRespawnCheckpoint.rewindMs;
+	}
+	if (G_FlyingRespawn_OnTimerStart(&player->client->pers.flyingRespawn, level.time,
+		g_flyingRespawnRewindMs.integer, g_flyingRespawnReleaseOffsetMs.integer,
+		g_flyingRespawnTestMode.integer, mapRewindMs) && !player->client->noclip) {
+		// seed run-start pose so early checkpoints shorten cleanly instead of failing for lack of history
+		G_FlyingRespawn_CaptureMovement(player, &movement);
+		G_FlyingRespawn_SeedStartBoundary(&player->client->pers.flyingRespawn, level.time,
+			&movement, beforeMovement);
+	}
+}
+
+/* Apply start-trigger targets, sound (live only), and speed-cap spawnflags during live runs or replay. */
+static void TimerStartRouteEffects(gentity_t *trigger, gentity_t *player, qboolean replay)
+{
+	if (player->client->ps.m_iVehicleNum) { //We are in a vehicle, so use the trigger on that instead maybe? or both..
+		gentity_t *ourVeh = &g_entities[player->client->ps.m_iVehicleNum];
+		if (ourVeh->inuse && ourVeh->client) //just to be safe
+			multi_trigger(trigger, ourVeh);
+	}
+
+	multi_trigger(trigger, player); //Let it have a target, so it can point to restricts.  Move this up here, so swoops can activate it for proper swoop teleporting?
+
+	if (!replay && trigger->noise_index) //Only play on leaving trigger..?
+		G_RaceSound( player, CHAN_AUTO, trigger->noise_index, RS_TIMER_START );//could just use player instead of trigger->activator ?   How do we make this so only the activator hears it?
+
+	if (trigger->spawnflags & 1) {//set speed to speed value, keep our direction the same
+		vec3_t hVel;
+		hVel[0] = player->client->ps.velocity[0];
+		hVel[1] = player->client->ps.velocity[1];
+		hVel[2] = 0;
+		VectorScale(player->client->ps.velocity, (trigger->speed * (player->client->ps.basespeed / 250.0f)) / VectorLength(hVel), player->client->ps.velocity);
+	}
+	else if (trigger->spawnflags & 2) {//set speed to speed value, keep our direction the same
+		vec3_t hVel;
+		hVel[0] = player->client->ps.velocity[0];
+		hVel[1] = player->client->ps.velocity[1];
+		hVel[2] = 0;
+		if (VectorLength(hVel) > trigger->speed) {
+			VectorScale(player->client->ps.velocity, (trigger->speed) / VectorLength(hVel), player->client->ps.velocity);
+		}
+	}
+	else if (trigger->spawnflags & 4 && (player->client->sess.movementStyle == MV_CPM || player->client->sess.movementStyle == MV_OCPM  || player->client->sess.movementStyle == MV_PJK || player->client->sess.movementStyle == MV_WSW ||
+		player->client->sess.movementStyle == MV_RJCPM || player->client->sess.movementStyle == MV_SWOOP)) {//set speed to speed value, keep our direction the same
+		vec3_t hVel;
+		hVel[0] = player->client->ps.velocity[0];
+		hVel[1] = player->client->ps.velocity[1];
+		hVel[2] = 0;
+		if (VectorLength(hVel) > (trigger->speed * (player->client->ps.basespeed / 250.0f))) {
+			VectorScale(player->client->ps.velocity, (trigger->speed * (player->client->ps.basespeed / 250.0f)) / VectorLength(hVel), player->client->ps.velocity);
+		}
+	}
+
+}
+
 void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO Timers
 	int lessTime;
 	char userinfo[MAX_INFO_STRING];
@@ -1466,6 +1533,15 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 	if (player->client->pers.stats.lastResetTime == level.time) //Dont allow a starttimer to start in the same frame as a resettimer (called from noclip or amtele)
 		return;
 	if (player->client->sess.raceMode && g_fixTimerOOB.integer && !trap->InPVS(player->client->ps.origin, player->client->ps.origin)) { //Check if they are OOB (not in a PVS?)
+		return;
+	}
+
+	if (player->client->pers.flyingRespawn.replay.active) {
+		/* Reproduce route targets/speed and course progress without restarting
+		 * either clock, replacing the checkpoint owner, or touching demo/result state. */
+		TimerStartRouteEffects(trigger, player, qtrue);
+		player->client->pers.stats.checkpoints = 0;
+		player->client->pers.stats.courseID = trigger->courseID;
 		return;
 	}
 
@@ -1509,43 +1585,7 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 	//player->client->lastStartTime = level.time;
 	player->client->pers.keepDemo = qfalse;
 
-	if (player->client->ps.m_iVehicleNum) { //We are in a vehicle, so use the trigger on that instead maybe? or both..
-		gentity_t *ourVeh = &g_entities[player->client->ps.m_iVehicleNum];	
-		if (ourVeh->inuse && ourVeh->client) //just to be safe
-			multi_trigger(trigger, ourVeh);
-	}
-
-	multi_trigger(trigger, player); //Let it have a target, so it can point to restricts.  Move this up here, so swoops can activate it for proper swoop teleporting?
-
-	if (trigger->noise_index) //Only play on leaving trigger..?
-		G_RaceSound( player, CHAN_AUTO, trigger->noise_index, RS_TIMER_START );//could just use player instead of trigger->activator ?   How do we make this so only the activator hears it?
-
-	if (trigger->spawnflags & 1) {//set speed to speed value, keep our direction the same
-		vec3_t hVel;
-		hVel[0] = player->client->ps.velocity[0];
-		hVel[1] = player->client->ps.velocity[1];
-		hVel[2] = 0;
-		VectorScale(player->client->ps.velocity, (trigger->speed * (player->client->ps.basespeed / 250.0f)) / VectorLength(hVel), player->client->ps.velocity);
-	}
-	else if (trigger->spawnflags & 2) {//set speed to speed value, keep our direction the same
-		vec3_t hVel;
-		hVel[0] = player->client->ps.velocity[0];
-		hVel[1] = player->client->ps.velocity[1];
-		hVel[2] = 0;
-		if (VectorLength(hVel) > trigger->speed) {
-			VectorScale(player->client->ps.velocity, (trigger->speed) / VectorLength(hVel), player->client->ps.velocity);
-		}
-	}
-	else if (trigger->spawnflags & 4 && (player->client->sess.movementStyle == MV_CPM || player->client->sess.movementStyle == MV_OCPM  || player->client->sess.movementStyle == MV_PJK || player->client->sess.movementStyle == MV_WSW ||
-		player->client->sess.movementStyle == MV_RJCPM || player->client->sess.movementStyle == MV_SWOOP)) {//set speed to speed value, keep our direction the same
-		vec3_t hVel;
-		hVel[0] = player->client->ps.velocity[0];
-		hVel[1] = player->client->ps.velocity[1];
-		hVel[2] = 0;
-		if (VectorLength(hVel) > (trigger->speed * (player->client->ps.basespeed / 250.0f))) {
-			VectorScale(player->client->ps.velocity, (trigger->speed * (player->client->ps.basespeed / 250.0f)) / VectorLength(hVel), player->client->ps.velocity);
-		}
-	}
+	TimerStartRouteEffects(trigger, player, qfalse);
 
 	player->client->pers.startLag = GetTimeMS() - level.frameStartTime + level.time - player->client->pers.cmd.serverTime; //use level.previousTime?
 	//trap->SendServerCommand( player-g_entities, va("chat \"startlag: %i\"", player->client->pers.startLag));
@@ -1629,6 +1669,8 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 					duelAgainst->client->pers.stats.coopStarted = qfalse; //turn off their coop so they cant end the race?
 					duelAgainst->client->pers.keepDemo = qfalse;
 					duelAgainst->client->ps.duelTime = player->client->ps.duelTime;
+					FlyingRespawnTimerStart(duelAgainst,
+						duelAgainst->client->lastUpdateFrame != level.framenum ? qtrue : qfalse);
 
 
 #if 0
@@ -1673,6 +1715,8 @@ void TimerStart(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO 
 		}
 	}
 
+	FlyingRespawnTimerStart(player, qfalse);
+
 	//if (player->r.svFlags & SVF_JUNIORADMIN)
 		//trap->SendServerCommand(player-g_entities, va("cp \"Starting lag: %i\n 2: %i\n 3: %i\n\"", player->client->pers.startLag, level.time - player->client->pers.cmd.serverTime, GetTimeMS() - player->client->pers.cmd.serverTime));
 
@@ -1682,6 +1726,21 @@ void PrintRaceTime(char *username, char *playername, char *message, char *style,
 void IntegerToRaceName(int style, char *styleString, size_t styleStringSize);
 void TimeToString(int duration_ms, char *timeStr, size_t strSize);
 void G_AddRaceTime(char *account, char *courseName, int duration_ms, int style, int topspeed, int average, int clientNum, int awesomenoise, int worldrecordnoise); //should this be extern?
+/* True when the player (or their co-op partner) is still in flying respawn replay and cannot finish yet. */
+static qboolean FlyingRespawnFinishPending(const gentity_t *player)
+{
+	const gclient_t *client = player->client;
+	if (client->pers.flyingRespawn.replay.active) return qtrue;
+#if _COOP
+	if (client->sess.raceMode && client->ps.duelInProgress &&
+		client->ps.duelIndex >= 0 && client->ps.duelIndex < MAX_CLIENTS) {
+		const gclient_t *partner = g_entities[client->ps.duelIndex].client;
+		if (partner && partner->sess.raceMode && partner->pers.flyingRespawn.replay.active) return qtrue;
+	}
+#endif
+	return qfalse;
+}
+
 void TimerStop(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO Timers
 	if (!player->client)
 		return;
@@ -1693,6 +1752,16 @@ void TimerStop(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO T
 		return;
 	if (player->client->ps.pm_type != PM_NORMAL && player->client->ps.pm_type != PM_FLOAT && player->client->ps.pm_type != PM_FREEZE && player->client->ps.pm_type != PM_JETPACK)
 		return;
+	if (FlyingRespawnFinishPending(player)) {
+		/* Finish targets may affect the route. No timing, output, or result is
+		 * allowed while playback still owns movement. Keep the normal route gates. */
+		if ((trigger->spawnflags & (1 << 7)) &&
+			(trigger->objective & player->client->pers.stats.checkpoints) != trigger->objective) return;
+		if ((trigger->spawnflags & (1 << 8)) && trigger->courseID &&
+			trigger->courseID != player->client->pers.stats.courseID) return;
+		multi_trigger(trigger, player);
+		return;
+	}
 	if (player->client->sess.raceMode && g_fixTimerOOB.integer > 1 && !trap->InPVS(player->client->ps.origin, player->client->ps.origin)) { //Check if they are OOB (not in a PVS?)
 			player->client->pers.stats.startLevelTime = 0;
 			player->client->pers.stats.startTime = 0;
@@ -1884,8 +1953,21 @@ void TimerStop(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO T
 	//Set coopstarted to false?
 }
 
+/* Forward a checkpoint brush crossing to flying respawn (marking it disabled for reset brushes). */
+static void FlyingRespawnCheckpointTouch(gentity_t *trigger, gentity_t *player, qboolean disabled)
+{
+	flyingRespawnMovement_t movement;
+	flyingRespawnCheckpointConfig_t config = trigger->flyingRespawnCheckpoint;
+	if (!player->client->pers.stats.startTime || !player->client->sess.raceMode) return;
+	if (disabled) config.disabled = qtrue;
+	G_FlyingRespawn_CaptureMovement(player, &movement);
+	G_FlyingRespawn_CaptureCheckpointOnTouch(&player->client->pers.flyingRespawn, level.time,
+		trigger->s.number, &config, &movement);
+}
+
 void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//JAPRO Timers
 	int mandatoryCheckpoint = 0;
+	flyingRespawnState_t *flyingRespawn;
 	if (!player->client)
 		return;
 	if (player->client->sess.sessionTeam != TEAM_FREE)
@@ -1896,7 +1978,23 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		return;
 	if  (player->client->ps.pm_type != PM_NORMAL && player->client->ps.pm_type != PM_FLOAT && player->client->ps.pm_type != PM_FREEZE && player->client->ps.pm_type != PM_JETPACK)
 		return;
+	flyingRespawn = &player->client->pers.flyingRespawn;
+	if (G_FlyingRespawn_IsExpectedCheckpointTouch(flyingRespawn, trigger->s.number)) {
+		// replay reached its own recorded checkpoint — restore recorded progress and confirm contact
+		flyingRespawnMovement_t movement;
+		G_FlyingRespawn_CaptureMovement(player, &movement);
+		G_FlyingRespawn_ApplyExpectedCheckpointProgress(flyingRespawn, &movement);
+		player->client->pers.stats.checkpoints = movement.checkpoints;
+		player->client->pers.stats.courseID = movement.courseID;
+		G_FlyingRespawn_CaptureCheckpointOnTouch(flyingRespawn, level.time, trigger->s.number,
+			&trigger->flyingRespawnCheckpoint, &movement);
+		/* No new capture, ordinary text, reset timer, or secondary-clock commit. */
+		return;
+	}
+	// never let a timer-reset checkpoint abort an active replay mid-approach
+	if (flyingRespawn->replay.active && (trigger->spawnflags & 2)) return;
 	if (player->client->pers.stats.startTime && trigger && trigger->spawnflags & 2) { //Instead of a checkpoint, make it reset their time (they went out of bounds or something)
+		FlyingRespawnCheckpointTouch(trigger, player, qtrue);
 		if (player->client->pers.stats.startTime)
 			trap->SendServerCommand( player-g_entities, "cp \"Timer reset\n\n\n\n\n\n\n\n\n\n\""); //Send message?
 		player->client->pers.stats.startTime = 0;
@@ -1905,6 +2003,8 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		return;
 	}
 	if (!(trigger->spawnflags & 4) && trigger->objective > 0 && ((player->client->pers.stats.checkpoints & trigger->objective) == trigger->objective)) {
+		// objective already collected — still allow flying respawn to capture this crossing
+		FlyingRespawnCheckpointTouch(trigger, player, qfalse);
 		return;
 	}
 
@@ -1913,6 +2013,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 
 		if (trigger->spawnflags & 4) { //Spawnflags 4 on checkpoint unsets the objective #
 			player->client->pers.stats.checkpoints &= ~trigger->objective;
+			FlyingRespawnCheckpointTouch(trigger, player, qfalse);
 			return; //Todo, notify the client or?
 		}
 		else
@@ -1927,62 +2028,24 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 		}
 	}
 
+	FlyingRespawnCheckpointTouch(trigger, player, qfalse);
+	// suppress normal checkpoint split announcements while a replay is running
+	if (flyingRespawn->replay.active) return;
+
 	if (player->client->pers.stats.startTime && (level.time - player->client->pers.stats.lastCheckpointTime > 1000)) { //make this more accurate with interp? or dosnt really matter ...
 		int i;
-		int time = GetTimeMS() - player->client->pers.stats.startTime;
-		const int endLag = GetTimeMS() - level.frameStartTime + level.time - player->client->pers.cmd.serverTime;
-		const int diffLag = player->client->pers.startLag - endLag;
-		int average;
-		//const int average = floorf(player->client->pers.stats.displacement / ((level.time - player->client->pers.stats.startLevelTime) * 0.001f)) + 0.5f; //Could this be more accurate?
-		if (player->client->pers.stats.displacementSamples)
-			average = floorf(((player->client->pers.stats.displacement * sv_fps.value) / player->client->pers.stats.displacementSamples) + 0.5f);
-		else
-			average = player->client->pers.stats.topSpeed;
-
-		if (diffLag > 0) {//Should this be more trusting..?.. -20? -30?
-			time += diffLag;
-		}
-		//else 
-			//time -= 10; //Clients time was massively fucked due to lag, improve it up the minimum ammount..
-
-		if (time < 1)
-			time = 1;
-
-		/*
-		if (trigger && trigger->spawnflags & 1)//Minimalist print loda fixme get rid of target shit 
-			trap->SendServerCommand( player-g_entities, va("cp \"^3%.3fs^5, avg ^3%i^5u\n\n\n\n\n\n\n\n\n\n\"", (float)time * 0.001f, average));
-		else
-			trap->SendServerCommand( player-g_entities, va("chat \"^5Checkpoint: ^3%.3f^5, max ^3%i^5, average ^3%i^5 ups\"", (float)time * 0.001f, player->client->pers.stats.topSpeed, average));
-			*/
-
-		if (mandatoryCheckpoint) {  //Bitvalue of the checkpoint Todo, need to print times
-			if (player->client->pers.showCenterCP)
-				trap->SendServerCommand(player - g_entities, va("cp \"^5Required Checkpoint %i:\n^3%.3fs^5, avg ^3%i^5u, max ^3%i^5u\n\n\n\n\n\n\n\n\n\"", mandatoryCheckpoint, (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-			if (player->client->pers.showConsoleCP)
-				trap->SendServerCommand(player - g_entities, va("print \"^5Required Checkpoint %i: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\n\"", mandatoryCheckpoint, (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-			else if (player->client->pers.showChatCP)
-				trap->SendServerCommand(player - g_entities, va("chat \"^5Required Checkpoint %i: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\"", mandatoryCheckpoint, (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-		}
-		else {
-			if (player->client->pers.showCenterCP)
-				trap->SendServerCommand(player - g_entities, va("cp \"^3%.3fs^5, avg ^3%i^5u, max ^3%i^5u\n\n\n\n\n\n\n\n\n\n\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-			if (player->client->pers.showConsoleCP)
-				trap->SendServerCommand(player - g_entities, va("print \"^5Checkpoint: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\n\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-			else if (player->client->pers.showChatCP)
-				trap->SendServerCommand(player - g_entities, va("chat \"^5Checkpoint: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-		}
+		raceFeedbackSample_t sample;
+		if (!G_RaceFeedback_Sample(player, &sample)) return;
+		G_RaceFeedback_Send(player, &sample,
+			mandatoryCheckpoint ? RACE_FEEDBACK_REQUIRED_CHECKPOINT : RACE_FEEDBACK_CHECKPOINT,
+			mandatoryCheckpoint, 7);
 
 		if (player->client->sess.movementStyle == MV_COOP_JKA && player->client->ps.duelInProgress && player->client->pers.stats.coopStarted)
 		{ //send checkpoint to coop partner
 			gentity_t *partner = &g_entities[player->client->ps.duelIndex];
 			if (partner && partner->inuse && partner->client && (level.time - partner->client->pers.stats.lastCheckpointTime > 1000))
 			{
-				if (partner->client->pers.showCenterCP)
-					trap->SendServerCommand( partner - g_entities, va("cp \"^3%.3fs^5, avg ^3%i^5u, max ^3%i^5u\n\n\n\n\n\n\n\n\n\n\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-				if (partner->client->pers.showConsoleCP)
-					trap->SendServerCommand(partner - g_entities, va("print \"^5Checkpoint: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\n\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-				else if (partner->client->pers.showChatCP)
-					trap->SendServerCommand( partner - g_entities, va("chat \"^5Checkpoint: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
+				G_RaceFeedback_Send(partner, &sample, RACE_FEEDBACK_CHECKPOINT, 0, 7);
 			}
 		}
 
@@ -1991,11 +2054,7 @@ void TimerCheckpoint(gentity_t *trigger, gentity_t *player, trace_t *trace) {//J
 				continue;
 			if ((level.clients[i].sess.sessionTeam == TEAM_SPECTATOR) && (level.clients[i].ps.pm_flags & PMF_FOLLOW) && (level.clients[i].sess.spectatorClient == player->client->ps.clientNum))
 			{
-				//if (trigger && trigger->spawnflags & 1)//Minimalist print loda fixme get rid of target shit 
-				if (level.clients[i].pers.showCenterCP)
-					trap->SendServerCommand( i, va("cp \"^3%.3fs^5, avg ^3%i^5u, max ^3%i^5u\n\n\n\n\n\n\n\n\n\n\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
-				if (level.clients[i].pers.showChatCP)
-					trap->SendServerCommand( i, va("chat \"^5Checkpoint: ^3%.3f^5, avg ^3%i^5, max ^3%i^5 ups\"", (float)time * 0.001f, average, (int)(player->client->pers.stats.topSpeed + 0.5f)));
+				G_RaceFeedback_Send(&g_entities[i], &sample, RACE_FEEDBACK_CHECKPOINT, 0, 5);
 			}
 		}
 
@@ -2527,6 +2586,14 @@ void SP_trigger_timer_checkpoint( gentity_t *self )
 			self->courseID = atoi(s);
 		else
 			self->courseID = 0;
+	}
+
+	{
+		char *disabled, *rewind, *release;
+		G_SpawnString("flyingrespawndisable", "", &disabled);
+		G_SpawnString("flyingrespawnrewind", "", &rewind);
+		G_SpawnString("flyingrespawnrelease", "", &release);
+		G_FlyingRespawn_ParseCheckpointConfig(&self->flyingRespawnCheckpoint, disabled, rewind, release);
 	}
 
 	self->touch = TimerCheckpoint;

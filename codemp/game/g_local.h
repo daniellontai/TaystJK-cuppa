@@ -30,6 +30,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "bg_public.h"
 #include "bg_vehicles.h"
 #include "g_public.h"
+#include "g_flyingrespawn.h"
+#include "g_racefeedback.h"
+#include "g_practicebookmark.h"
 #include "qcommon/q_version.h"
 
 typedef struct gentity_s gentity_t;
@@ -624,6 +627,7 @@ struct gentity_s {
 	int			awesomenoise_index;//japro
 	int			worldrecordnoise_index;//japro
 	int			courseID;
+	flyingRespawnCheckpointConfig_t flyingRespawnCheckpoint;
 	int			speakerEntity;
 
 	// timing variables
@@ -893,20 +897,13 @@ typedef struct clientPersistant_s {
 		int				lastTime;
 	} doubleTap;
 
-	// savepos/respos state (practice mode only)
-	qboolean	savePosUsed;
-	vec3_t		savePosPosition;
-	vec3_t		savePosVelocity;
-	vec3_t		savePosAngle;
-	int			savePosForce;
-	// timer snapshot at savepos time (savePosTimerElapsed == 0 means timer was not running)
-	int			savePosTimerElapsed;		// trap->Milliseconds() - stats.startTime
-	int			savePosLevelTimeElapsed;	// level.time - stats.startLevelTime
-	int			savePosStartLag;
-	float		savePosDisplacement;
-	int			savePosDisplacementSamples;
-	float		savePosTopSpeed;
-	int			savePosCheckpoints;
+	flyingRespawnState_t flyingRespawn;
+	qboolean	flyingRespawnNativeClient, flyingRespawnFollowMask;
+	qboolean	addSavePointPending, addSavePointArmed, addSavePointInside;
+	vec3_t		addSavePointFirst, addSavePointMins, addSavePointMaxs;
+
+	practiceTimerSnapshot_t savePosTimer;
+
 } clientPersistant_t;
 
 typedef struct renderInfo_s
@@ -1933,6 +1930,13 @@ void G_CheckClientTimeouts	( gentity_t *ent );
 void ClientThink			( int clientNum, usercmd_t *ucmd );
 void ClientEndFrame			( gentity_t *ent );
 void G_RunClient			( gentity_t *ent );
+void G_FlyingRespawn_CaptureMovement(gentity_t *ent, flyingRespawnMovement_t *movement);
+void G_FlyingRespawn_RestoreMovement(gentity_t *ent, const flyingRespawnSnapshot_t *snapshot, int timeOffset);
+/* Replay command handlers: each may reject, begin playback, or handle a second press. */
+qboolean G_FlyingRespawn_HandleRespos(gentity_t *ent);
+qboolean G_FlyingRespawn_HandleCheckpointRespawn(gentity_t *ent);
+qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs);
+void G_FlyingRespawn_ClearSnapshotFollowMask(gentity_t *ent);
 
 //
 // g_team.c

@@ -885,7 +885,7 @@ void G_AddToDBFromFile(void) { //loda fixme, we can filter out the slower times 
 	trap->FS_Close(f);
 	
 	CALL_SQLITE (open (LOCAL_DB_PATH, & db));
-	sql = "INSERT INTO LocalRun (username, coursename, duration_ms, topspeed, average, style, end_time) VALUES (?, ?, ?, ?, ?, ?, ?)";	 //loda fixme, make multiple?
+	sql = "INSERT INTO LocalRun (username, coursename, duration_ms, topspeed, average, style, end_time, respawn_count) VALUES (?, ?, ?, ?, ?, ?, ?, 0)";	 //loda fixme, make multiple?
 
 	CALL_SQLITE (prepare_v2 (db, sql, strlen (sql) + 1, & stmt, NULL));
 
@@ -1381,7 +1381,7 @@ static QINLINE int G_GetSeason(void) {
 }
 
 static void G_UpdateOurLocalRun(sqlite3 * db, int seasonOldRank_self, int seasonNewRank_self, int globalOldRank_self, int globalNewRank_self, int style_self, char *username_self, char *coursename_self, 
-	int duration_ms_self, int topspeed_self, int average_self, int end_time_self, int seasonCount, int globalCount) {
+	int duration_ms_self, int topspeed_self, int average_self, int end_time_self, int seasonCount, int globalCount, int respawnCount) {
 	char * sql;
 	sqlite3_stmt * stmt;
 	int s;
@@ -1407,7 +1407,7 @@ static void G_UpdateOurLocalRun(sqlite3 * db, int seasonOldRank_self, int season
 	}
 
 	if (seasonOldRank_self == -1) { //First attempt of the season
-		sql = "INSERT INTO LocalRun (username, coursename, duration_ms, topspeed, average, style, season, end_time, rank, entries, season_rank, season_entries, last_update, invalid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)";
+		sql = "INSERT INTO LocalRun (username, coursename, duration_ms, topspeed, average, style, season, end_time, rank, entries, season_rank, season_entries, last_update, invalid, respawn_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)";
 		CALL_SQLITE (prepare_v2 (db, sql, strlen (sql) + 1, & stmt, NULL));
 		CALL_SQLITE (bind_text (stmt, 1, username_self, -1, SQLITE_STATIC));
 		CALL_SQLITE (bind_text (stmt, 2, coursename_self, -1, SQLITE_STATIC));
@@ -1422,6 +1422,7 @@ static void G_UpdateOurLocalRun(sqlite3 * db, int seasonOldRank_self, int season
 		CALL_SQLITE (bind_int (stmt, 11, seasonNewRank_self));
 		CALL_SQLITE (bind_int (stmt, 12, seasonCount));
 		CALL_SQLITE (bind_int (stmt, 13, end_time_self));
+		CALL_SQLITE (bind_int (stmt, 14, respawnCount));
 		s = sqlite3_step(stmt);
 		if (s != SQLITE_DONE) {
 			char string[1024] = {0};
@@ -1434,7 +1435,7 @@ static void G_UpdateOurLocalRun(sqlite3 * db, int seasonOldRank_self, int season
 		CALL_SQLITE (finalize(stmt));
 	}
 	else {
-		sql = "UPDATE LocalRun SET duration_ms = ?, topspeed = ?, average = ?, end_time = ?, rank = ?, season_rank = ?, last_update = ?, invalid = 0 WHERE username = ? AND coursename = ? AND style = ? AND season = ?";
+		sql = "UPDATE LocalRun SET duration_ms = ?, topspeed = ?, average = ?, end_time = ?, rank = ?, season_rank = ?, last_update = ?, invalid = 0, respawn_count = ? WHERE username = ? AND coursename = ? AND style = ? AND season = ?";
 		CALL_SQLITE (prepare_v2 (db, sql, strlen (sql) + 1, & stmt, NULL));
 		CALL_SQLITE (bind_int (stmt, 1, duration_ms_self));
 		CALL_SQLITE (bind_int (stmt, 2, topspeed_self));
@@ -1443,10 +1444,11 @@ static void G_UpdateOurLocalRun(sqlite3 * db, int seasonOldRank_self, int season
 		CALL_SQLITE (bind_int (stmt, 5, globalNewRank_self));
 		CALL_SQLITE (bind_int (stmt, 6, seasonNewRank_self));
 		CALL_SQLITE (bind_int (stmt, 7, end_time_self));
-		CALL_SQLITE (bind_text (stmt, 8, username_self, -1, SQLITE_STATIC));
-		CALL_SQLITE (bind_text (stmt, 9, coursename_self, -1, SQLITE_STATIC));
-		CALL_SQLITE (bind_int (stmt, 10, style_self));
-		CALL_SQLITE (bind_int (stmt, 11, season));
+		CALL_SQLITE (bind_int (stmt, 8, respawnCount));
+		CALL_SQLITE (bind_text (stmt, 9, username_self, -1, SQLITE_STATIC));
+		CALL_SQLITE (bind_text (stmt, 10, coursename_self, -1, SQLITE_STATIC));
+		CALL_SQLITE (bind_int (stmt, 11, style_self));
+		CALL_SQLITE (bind_int (stmt, 12, season));
 		s = sqlite3_step(stmt);
 		if (s != SQLITE_DONE) {
 			char string[1024] = {0};
@@ -1589,11 +1591,50 @@ void TimeToString(int duration_ms, char *timeStr, size_t strSize) {
 }
 
 void SC_ConstructFullCourseName(char *fullCourseName, size_t bufferSize, const char *message);
+/* Check whether a finishing racer (or their co-op partner) used /replaytest or had a replay mismatch. */
+static void FlyingRespawnFinishEligibility(int clientNum, qboolean *testReplayUsed, qboolean *invalid)
+{
+	const gclient_t *client = &level.clients[clientNum];
+	const flyingRespawnState_t *state = &client->pers.flyingRespawn;
+	*testReplayUsed = state->testReplayUsed;
+	*invalid = G_FlyingRespawn_IsRunInvalid(state);
+#if _COOP
+	/* Both submissions represent one co-op result. Read shared eligibility
+	 * before either write without changing either player's controller state. */
+	if (client->sess.raceMode && client->ps.duelInProgress &&
+		client->ps.duelIndex >= 0 && client->ps.duelIndex < MAX_CLIENTS) {
+		const gclient_t *partner = g_entities[client->ps.duelIndex].client;
+		if (partner && partner->sess.raceMode) {
+			*testReplayUsed = *testReplayUsed || partner->pers.flyingRespawn.testReplayUsed;
+			*invalid = *invalid || G_FlyingRespawn_IsRunInvalid(&partner->pers.flyingRespawn);
+		}
+	}
+#endif
+}
+
+/* Print the secondary (no-respawn) run time and respawn count when a run used checkpoint respawns. */
+static void PrintFlyingRespawnTime(int clientNum)
+{
+	const flyingRespawnState_t *state = &level.clients[clientNum].pers.flyingRespawn;
+	char elapsed[32];
+	if (!state->secondaryRunning || !state->respawnCount) return;
+	TimeToString(G_FlyingRespawn_GetSecondaryElapsed(state, level.time), elapsed, sizeof(elapsed));
+	trap->SendServerCommand(clientNum, va("print \"^7no-respawn: ^3%s^7 (respawns: %i)\n\"", elapsed, G_FlyingRespawn_GetRespawnCount(state)));
+}
+
 void PrintRaceTime(char *username, char *playername, char *message, char *style, int topspeed, int average, char *timeStr, int clientNum, int season_newRank, qboolean spb, int global_newRank, qboolean loggedin, qboolean valid, int season_oldRank, int global_oldRank, float addedScore, int awesomenoise, int worldrecordnoise) {
 	int nameColor, color;
-	char awardString[28] = {0}, messageStr[64] = {0}, nameStr[32] = {0};
+	char awardString[28] = {0}, messageStr[64] = {0}, privateMessageStr[96] = {0}, nameStr[32] = {0};
 	int msgClientExcept = -1;
 	const char* msgTemplate = "", *msgType = "dffinish_japro_normal";
+	qboolean testReplayUsed, respawnInvalid;
+	FlyingRespawnFinishEligibility(clientNum, &testReplayUsed, &respawnInvalid);
+	if (testReplayUsed) return;
+	if (respawnInvalid) {
+		trap->SendServerCommand(clientNum, "print \"^1Run not ranked: flying respawn replay mismatch.^7\n\"");
+		PrintFlyingRespawnTime(clientNum);
+		return;
+	}
 
 	//Com_Printf("SOldrank %i SNewrank %i GOldrank %i GNewrank %i Addscore %.1f\n", season_oldRank, season_newRank, global_oldRank, global_newRank, addedScore);
 
@@ -1655,6 +1696,9 @@ void PrintRaceTime(char *username, char *playername, char *message, char *style,
 		else
 			Q_strcat(messageStr, sizeof(messageStr), va(" with %i TPs & %i CPs", level.clients[clientNum].midRunTeleCount, level.clients[clientNum].midRunTeleMarkCount));
 	}
+	Q_strncpyz(privateMessageStr, messageStr, sizeof(privateMessageStr));
+	if (G_FlyingRespawn_GetRespawnCount(&level.clients[clientNum].pers.flyingRespawn))
+		Q_strcat(privateMessageStr, sizeof(privateMessageStr), va(" (respawns: %i)", G_FlyingRespawn_GetRespawnCount(&level.clients[clientNum].pers.flyingRespawn)));
 
 	if (valid) {
 		if (global_newRank == 1) { //was 1 when it shouldnt have been.. ?
@@ -1705,7 +1749,7 @@ void PrintRaceTime(char *username, char *playername, char *message, char *style,
 		// Q_strncpyz(privateTimeStr, timeStr, sizeof(privateTimeStr));
 		trap->SendServerCommand(clientNum, va("cp \"Your time: %s\n\n\n\n\n\n\n\n\n\n\"", timeStr));
 		trap->SendServerCommand(clientNum, va(msgTemplate,
-			messageStr, timeStr, color, topspeed, color, average, color, style, color, nameColor, nameStr, awardString, " ^3(SECRET)", "dffinish_japro_secret_visible"));
+			privateMessageStr, timeStr, color, topspeed, color, average, color, style, color, nameColor, nameStr, awardString, " ^3(SECRET)", "dffinish_japro_secret_visible"));
         Q_strncpyz(timeStr, "SECRET", sizeof(timeStr));
 		topspeed = 0;
 		average = 0;
@@ -1714,7 +1758,8 @@ void PrintRaceTime(char *username, char *playername, char *message, char *style,
     }
 
 	G_SendServerCommandExcept( msgClientExcept, va(msgTemplate,
-				messageStr, timeStr, color, topspeed, color, average, color, style, color, nameColor, nameStr, awardString, "", msgType));
+				SC_IsTimeSecret(fullCourseName) ? messageStr : privateMessageStr, timeStr, color, topspeed, color, average, color, style, color, nameColor, nameStr, awardString, "", msgType));
+	PrintFlyingRespawnTime(clientNum);
 }
 
 void G_UpdatePlaytime(sqlite3 *db, char *username, int seconds ) {
@@ -2062,8 +2107,12 @@ void G_AddRaceTime(char *username, char *message, int duration_ms, int style, in
 	float addedScore = 0.0f;
 	gclient_t	*cl;
 	const int season = G_GetSeason();
+	qboolean testReplayUsed, respawnInvalid;
 
 	cl = &level.clients[clientNum];
+	FlyingRespawnFinishEligibility(clientNum, &testReplayUsed, &respawnInvalid);
+	/* A completed diagnostic replay never submits a result, even after GO. */
+	if (testReplayUsed) return;
 
 	time(&rawtime);
 	localtime(&rawtime);
@@ -2085,6 +2134,27 @@ void G_AddRaceTime(char *username, char *message, int duration_ms, int style, in
 	Q_CleanStr(coursename);
 
 	IntegerToRaceName(style, styleString, sizeof(styleString));
+	if (respawnInvalid) {
+		/* Audit separately: LocalRun is a PB projection whose legacy seasonal
+		 * queries include invalid rows. A mismatch must never replace a PB. */
+		CALL_SQLITE(open(LOCAL_DB_PATH, &db));
+		CALL_SQLITE(prepare_v2(db, "INSERT INTO LocalRunInvalid (username, coursename, duration_ms, topspeed, average, style, season, end_time, invalid, respawn_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)", -1, &stmt, NULL));
+		CALL_SQLITE(bind_text(stmt, 1, username, -1, SQLITE_STATIC));
+		CALL_SQLITE(bind_text(stmt, 2, coursename, -1, SQLITE_STATIC));
+		CALL_SQLITE(bind_int(stmt, 3, duration_ms));
+		CALL_SQLITE(bind_int(stmt, 4, topspeed));
+		CALL_SQLITE(bind_int(stmt, 5, average));
+		CALL_SQLITE(bind_int(stmt, 6, style));
+		CALL_SQLITE(bind_int(stmt, 7, season));
+		CALL_SQLITE(bind_int64(stmt, 8, (sqlite3_int64)rawtime));
+		CALL_SQLITE(bind_int(stmt, 9, G_FlyingRespawn_GetRespawnCount(&cl->pers.flyingRespawn)));
+		if (sqlite3_step(stmt) != SQLITE_DONE) G_ErrorPrint("ERROR: SQL Insert Failed (LocalRunInvalid)", sqlite3_errcode(db));
+		CALL_SQLITE(finalize(stmt));
+		CALL_SQLITE(close(db));
+		TimeToString(duration_ms, timeStr, sizeof(timeStr));
+		PrintRaceTime(username, cl->pers.netname, message, styleString, topspeed, average, timeStr, clientNum, 0, qfalse, 0, qtrue, qfalse, 0, 0, 0, 0, 0);
+		return;
+	}
 
 	Com_sprintf(string, sizeof(string), "%s;%s;%i;%i;%i;%i;%i\n", username, coursename, duration_ms, topspeed, average, style, rawtime);
 
@@ -2291,7 +2361,7 @@ void G_AddRaceTime(char *username, char *message, int duration_ms, int style, in
 				G_UpdateOtherLocalRun(db, season_newRank, season_oldRank, global_newRank, global_oldRank, style, coursename, rawtime); //Update other spots in race list
 			}
 		}
-		G_UpdateOurLocalRun(db, season_oldRank, season_newRank, global_oldRank, global_newRank, style, username, coursename, duration_ms, topspeed, average, rawtime, season_newCount, global_newCount);//Update our race list
+		G_UpdateOurLocalRun(db, season_oldRank, season_newRank, global_oldRank, global_newRank, style, username, coursename, duration_ms, topspeed, average, rawtime, season_newCount, global_newCount, G_FlyingRespawn_GetRespawnCount(&cl->pers.flyingRespawn));//Update our race list
 
 		if (cl->pers.recordingDemo && globalPB) {
 			char mapCourse[MAX_QPATH] = { 0 };
@@ -4862,16 +4932,16 @@ void Cmd_AccountStats_f(gentity_t *ent) { //Should i bother to cache player stat
 			CALL_SQLITE(finalize(stmt));
 
 			//Recent races
-			sql = "SELECT coursename, style, rank, season_rank, duration_ms, end_time FROM LocalRun WHERE username = ? ORDER BY end_time DESC LIMIT ?, 10";
+			sql = "SELECT coursename, style, rank, season_rank, duration_ms, end_time, respawn_count FROM LocalRun WHERE username = ? ORDER BY end_time DESC LIMIT ?, 10";
 			CALL_SQLITE(prepare_v2(db, sql, strlen(sql) + 1, &stmt, NULL));
 			CALL_SQLITE(bind_text(stmt, 1, username, -1, SQLITE_STATIC));
 			CALL_SQLITE(bind_int(stmt, 2, start));
 
-			trap->SendServerCommand(ent - g_entities, "print \"Recent Races:\n    ^5Course                      Style      Rank    Time         Date\n\""); //Color rank yellow for global, normal for season -fixme match race print scheme
+			trap->SendServerCommand(ent - g_entities, "print \"Recent Races:\n    ^5Course                      Style      Rank    Time         R    Date\n\""); //Color rank yellow for global, normal for season -fixme match race print scheme
 			while (1) {
 				s = sqlite3_step(stmt);
 				if (s == SQLITE_ROW) {
-					char *tmpMsg = NULL;
+					char *tmpMsg = NULL, respawnStr[16];
 					IntegerToRaceName(sqlite3_column_int(stmt, 1), styleStr, sizeof(styleStr));
 
 					// blank out time if course is secret
@@ -4879,7 +4949,10 @@ void Cmd_AccountStats_f(gentity_t *ent) { //Should i bother to cache player stat
 						TimeToString(sqlite3_column_int(stmt, 4), timeStr, sizeof(timeStr));
 					} else {
 						Q_strncpyz(timeStr	, "SECRET", sizeof(timeStr));
+						Q_strncpyz(respawnStr, "-", sizeof(respawnStr));
 					}
+					if (!SC_IsTimeSecret((char*)sqlite3_column_text(stmt, 0)))
+						Com_sprintf(respawnStr, sizeof(respawnStr), "%i", sqlite3_column_int(stmt, 6));
 
 					getDateTime(sqlite3_column_int(stmt, 5), dateStr, sizeof(dateStr));
 
@@ -4889,7 +4962,7 @@ void Cmd_AccountStats_f(gentity_t *ent) { //Should i bother to cache player stat
 					else
 						Com_sprintf(rankStr, sizeof(rankStr), "^3%i^7", sqlite3_column_int(stmt, 3));
 
-					tmpMsg = va("^5%2i^3: ^3%-27s ^3%-10s ^3%-11s ^3%-12s %s\n", row + start, sqlite3_column_text(stmt, 0), styleStr, rankStr, timeStr, dateStr);
+					tmpMsg = va("^5%2i^3: ^3%-27s ^3%-10s ^3%-11s ^3%-12s ^3%-4s %s\n", row + start, sqlite3_column_text(stmt, 0), styleStr, rankStr, timeStr, respawnStr, dateStr);
 					if (strlen(msg) + strlen(tmpMsg) >= sizeof(msg)) {
 						trap->SendServerCommand(ent - g_entities, va("print \"%s\"", msg));
 						msg[0] = '\0';
@@ -6293,12 +6366,12 @@ void Cmd_DFCompare_f(gentity_t *ent) {
 
 		CALL_SQLITE(open(LOCAL_DB_PATH, &db));
 
-		trap->SendServerCommand(ent - g_entities, va("print \"Results for player %s %s (%s%s%s):\n    ^5Coursename                     Style      Their Time   T-Rank  My Time      My Rank\n\"",
+		trap->SendServerCommand(ent - g_entities, va("print \"Results for player %s %s (%s%s%s):\n    ^5Coursename                     Style      Their Time   Their R T-Rank  My Time      My R  My Rank\n\"",
 			theirUsername, inputStyleString, compareOnly ? "compare" : "all", courseFilter[0] ? ", filter " : "", courseFilter[0] ? courseFilter : ""));
 
 		if (compareOnly) {
 			sql =
-				"SELECT their_runs.coursename, their_runs.style, their_runs.duration_ms, their_runs.rank, my_runs.duration_ms, my_runs.rank "
+				"SELECT their_runs.coursename, their_runs.style, their_runs.duration_ms, their_runs.rank, my_runs.duration_ms, my_runs.rank, their_runs.respawn_count, my_runs.respawn_count "
 				"FROM (SELECT * FROM LocalRun WHERE username = ? AND rank != 0 AND invalid = 0 AND (? = -1 OR style = ?) "
 					"AND LOWER(REPLACE(REPLACE(REPLACE(coursename, ' ', ''), '-', ''), '_', '')) LIKE '%' || ? || '%') AS their_runs "
 				"INNER JOIN (SELECT * FROM LocalRun WHERE username = ? AND rank != 0 AND invalid = 0 AND (? = -1 OR style = ?)) AS my_runs "
@@ -6308,7 +6381,7 @@ void Cmd_DFCompare_f(gentity_t *ent) {
 		}
 		else {
 			sql =
-				"SELECT their_runs.coursename, their_runs.style, their_runs.duration_ms, their_runs.rank, my_runs.duration_ms, my_runs.rank "
+				"SELECT their_runs.coursename, their_runs.style, their_runs.duration_ms, their_runs.rank, my_runs.duration_ms, my_runs.rank, their_runs.respawn_count, my_runs.respawn_count "
 				"FROM (SELECT * FROM LocalRun WHERE username = ? AND rank != 0 AND invalid = 0 AND (? = -1 OR style = ?) "
 					"AND LOWER(REPLACE(REPLACE(REPLACE(coursename, ' ', ''), '-', ''), '_', '')) LIKE '%' || ? || '%') AS their_runs "
 				"LEFT JOIN (SELECT * FROM LocalRun WHERE username = ? AND rank != 0 AND invalid = 0 AND (? = -1 OR style = ?)) AS my_runs "
@@ -6333,27 +6406,32 @@ void Cmd_DFCompare_f(gentity_t *ent) {
 			s = sqlite3_step(stmt);
 			if (s == SQLITE_ROW) {
 				char *tmpMsg = NULL;
-				char theirTimeStr[32] = { 0 }, myTimeStr[32] = { 0 }, myRankStr[8] = { 0 };
+				char theirTimeStr[32] = { 0 }, myTimeStr[32] = { 0 }, myRankStr[8] = { 0 }, theirRespawnStr[16] = { 0 }, myRespawnStr[16] = { 0 };
 				char *courseName = (char*)sqlite3_column_text(stmt, 0);
 
 				IntegerToRaceName(sqlite3_column_int(stmt, 1), styleStr, sizeof(styleStr));
 
-				if (SC_IsTimeSecret(courseName) && Q_stricmp(theirUsername, myUsername))
+				if (SC_IsTimeSecret(courseName) && Q_stricmp(theirUsername, myUsername)) {
 					Q_strncpyz(theirTimeStr, "SECRET", sizeof(theirTimeStr));
-				else
+					Q_strncpyz(theirRespawnStr, "-", sizeof(theirRespawnStr));
+				} else {
 					TimeToString(sqlite3_column_int(stmt, 2), theirTimeStr, sizeof(theirTimeStr));
+					Com_sprintf(theirRespawnStr, sizeof(theirRespawnStr), "%i", sqlite3_column_int(stmt, 6));
+				}
 
 				if (sqlite3_column_type(stmt, 4) == SQLITE_NULL) {
 					Q_strncpyz(myTimeStr, "-", sizeof(myTimeStr));
 					Q_strncpyz(myRankStr, "-", sizeof(myRankStr));
+					Q_strncpyz(myRespawnStr, "-", sizeof(myRespawnStr));
 				}
 				else {
 					TimeToString(sqlite3_column_int(stmt, 4), myTimeStr, sizeof(myTimeStr));
 					Com_sprintf(myRankStr, sizeof(myRankStr), "%i", sqlite3_column_int(stmt, 5));
+					Com_sprintf(myRespawnStr, sizeof(myRespawnStr), "%i", sqlite3_column_int(stmt, 7));
 				}
 
-				tmpMsg = va("^5%2i^3: ^3%-30s ^3%-10s ^3%-12s ^3%-7i ^3%-12s ^3%s\n",
-					start + row, courseName, styleStr, theirTimeStr, sqlite3_column_int(stmt, 3), myTimeStr, myRankStr);
+				tmpMsg = va("^5%2i^3: ^3%-30s ^3%-10s ^3%-12s ^3%-8s ^3%-7i ^3%-12s ^3%-5s ^3%s\n",
+					start + row, courseName, styleStr, theirTimeStr, theirRespawnStr, sqlite3_column_int(stmt, 3), myTimeStr, myRespawnStr, myRankStr);
 
 				if (strlen(msg) + strlen(tmpMsg) >= sizeof(msg)) {
 					trap->SendServerCommand(ent - g_entities, va("print \"%s\"", msg));
@@ -6441,37 +6519,40 @@ void Cmd_DFRecent_f(gentity_t *ent) {
 
 		if (style == -1) {
 			if (showSeasons)
-				sql = "SELECT username, coursename, style, rank, duration_ms, end_time, season_rank FROM LocalRun ORDER BY end_time DESC LIMIT ?,10";
+				sql = "SELECT username, coursename, style, rank, duration_ms, end_time, respawn_count, season_rank FROM LocalRun ORDER BY end_time DESC LIMIT ?,10";
 			else
-				sql = "SELECT username, coursename, style, rank, duration_ms, end_time FROM LocalRun WHERE rank != 0 ORDER BY end_time DESC LIMIT ?,10";
+				sql = "SELECT username, coursename, style, rank, duration_ms, end_time, respawn_count FROM LocalRun WHERE rank != 0 ORDER BY end_time DESC LIMIT ?,10";
 			CALL_SQLITE (prepare_v2 (db, sql, strlen (sql) + 1, & stmt, NULL));
 			CALL_SQLITE (bind_int (stmt, 1, start));
 		}
 		else {
 			if (showSeasons)
-				sql = "SELECT username, coursename, style, rank, duration_ms, end_time, season_rank FROM LocalRun WHERE style = ? ORDER BY end_time DESC LIMIT ?,10";
+				sql = "SELECT username, coursename, style, rank, duration_ms, end_time, respawn_count, season_rank FROM LocalRun WHERE style = ? ORDER BY end_time DESC LIMIT ?,10";
 			else
-				sql = "SELECT username, coursename, style, rank, duration_ms, end_time FROM LocalRun WHERE rank != 0 AND style = ? ORDER BY end_time DESC LIMIT ?,10";
+				sql = "SELECT username, coursename, style, rank, duration_ms, end_time, respawn_count FROM LocalRun WHERE rank != 0 AND style = ? ORDER BY end_time DESC LIMIT ?,10";
 			CALL_SQLITE (prepare_v2 (db, sql, strlen (sql) + 1, & stmt, NULL));
 			CALL_SQLITE (bind_int (stmt, 1, style));
 			CALL_SQLITE (bind_int (stmt, 2, start));
 		}
 
 		if (showSeasons)
-			trap->SendServerCommand(ent-g_entities, va("print \"Recent results for %s style (by season):\n    ^5Username           Coursename                     Style       Rank     Time         Date\n\"", inputStyleString));
+			trap->SendServerCommand(ent-g_entities, va("print \"Recent results for %s style (by season):\n    ^5Username           Coursename                     Style       Rank     Time         R    Date\n\"", inputStyleString));
 		else
-			trap->SendServerCommand(ent-g_entities, va("print \"Recent results for %s style:\n    ^5Username           Coursename                     Style       Rank     Time         Date\n\"", inputStyleString));
+			trap->SendServerCommand(ent-g_entities, va("print \"Recent results for %s style:\n    ^5Username           Coursename                     Style       Rank     Time         R    Date\n\"", inputStyleString));
 		
 		while (1) {
 			s = sqlite3_step(stmt);
 			if (s == SQLITE_ROW) {
-				char *tmpMsg = NULL;
+				char *tmpMsg = NULL, respawnStr[16];
 				// blank out time if course is secret
 				if (!SC_IsTimeSecret( (char*)sqlite3_column_text(stmt, 1) )) {
 					TimeToString(sqlite3_column_int(stmt, 4), timeStr, sizeof(timeStr));
 				} else {
 					Q_strncpyz(timeStr, "SECRET", sizeof(timeStr));
+					Q_strncpyz(respawnStr, "-", sizeof(respawnStr));
 				}
+				if (!SC_IsTimeSecret((char*)sqlite3_column_text(stmt, 1)))
+					Com_sprintf(respawnStr, sizeof(respawnStr), "%i", sqlite3_column_int(stmt, 6));
 				
 				getDateTime(sqlite3_column_int(stmt, 5), dateStr, sizeof(dateStr));
 				IntegerToRaceName(sqlite3_column_int(stmt, 2), styleStr, sizeof(styleStr));
@@ -6480,12 +6561,12 @@ void Cmd_DFRecent_f(gentity_t *ent) {
 					if (sqlite3_column_int(stmt, 3))
 						Com_sprintf(rankStr, sizeof(rankStr), "^2%i^7", sqlite3_column_int(stmt, 3));
 					else
-						Com_sprintf(rankStr, sizeof(rankStr), "^3%i^7", sqlite3_column_int(stmt, 6));
+						Com_sprintf(rankStr, sizeof(rankStr), "^3%i^7", sqlite3_column_int(stmt, 7));
 				}
 				else
 					Com_sprintf(rankStr, sizeof(rankStr), "^2%i^7", sqlite3_column_int(stmt, 3));
 
-				tmpMsg = va("^5%2i^3: ^3%-18s ^3%-30s ^3%-11s ^3%-12s ^3%-12s %s\n", start+row, sqlite3_column_text(stmt, 0), sqlite3_column_text(stmt, 1), styleStr, rankStr, timeStr, dateStr);
+				tmpMsg = va("^5%2i^3: ^3%-18s ^3%-30s ^3%-11s ^3%-12s ^3%-12s ^3%-4s %s\n", start+row, sqlite3_column_text(stmt, 0), sqlite3_column_text(stmt, 1), styleStr, rankStr, timeStr, respawnStr, dateStr);
 				if (strlen(msg) + strlen(tmpMsg) >= sizeof(msg)) {
 					trap->SendServerCommand( ent-g_entities, va("print \"%s\"", msg));
 					msg[0] = '\0';
@@ -6665,9 +6746,9 @@ void Cmd_DFTop10_f(gentity_t *ent) {
 		//fix by grouping by username here? and using min() so it shows right one? who knows if that will work
 		//could be cheaper by using where rank != 0 instead of min(duration_ms) but w/e
 		if (season == -1)
-			sql = "SELECT username, MIN(duration_ms) AS duration, topspeed, average, end_time FROM LocalRun WHERE coursename = ? AND style = ? AND invalid = 0 GROUP BY username ORDER BY duration ASC, end_time ASC, average DESC LIMIT ?, 10";
+			sql = "SELECT username, MIN(duration_ms) AS duration, topspeed, average, end_time, respawn_count FROM LocalRun WHERE coursename = ? AND style = ? AND invalid = 0 GROUP BY username ORDER BY duration ASC, end_time ASC, average DESC LIMIT ?, 10";
 		else 
-			sql = "SELECT username, MIN(duration_ms) AS duration, topspeed, average, end_time FROM LocalRun WHERE coursename = ? AND style = ? AND season = ? GROUP BY username ORDER BY duration ASC, end_time ASC, average DESC LIMIT ?, 10";
+			sql = "SELECT username, MIN(duration_ms) AS duration, topspeed, average, end_time, respawn_count FROM LocalRun WHERE coursename = ? AND style = ? AND season = ? GROUP BY username ORDER BY duration ASC, end_time ASC, average DESC LIMIT ?, 10";
 		CALL_SQLITE (prepare_v2 (db, sql, strlen (sql) + 1, & stmt, NULL));
 		CALL_SQLITE (bind_text (stmt, 1, fullCourseName, -1, SQLITE_STATIC));
 		CALL_SQLITE (bind_int (stmt, 2, style));
@@ -6686,13 +6767,13 @@ void Cmd_DFTop10_f(gentity_t *ent) {
 		localtime( &rawtime );
 
 		if (season == -1)
-			trap->SendServerCommand(ent-g_entities, va("print \"Highscore results for %s using %s:\n    ^5Username           Time         Topspeed    Average      Date\n\"", fullCourseName, inputStyleString));
+			trap->SendServerCommand(ent-g_entities, va("print \"Highscore results for %s using %s:\n    ^5Username           Time         Topspeed    Average      R    Date\n\"", fullCourseName, inputStyleString));
 		else
-			trap->SendServerCommand(ent-g_entities, va("print \"Highscore results for %s using %s season %i:\n    ^5Username           Time         Topspeed    Average      Date\n\"", fullCourseName, inputStyleString, season));
+			trap->SendServerCommand(ent-g_entities, va("print \"Highscore results for %s using %s season %i:\n    ^5Username           Time         Topspeed    Average      R    Date\n\"", fullCourseName, inputStyleString, season));
 		while (1) {
 			s = sqlite3_step(stmt);
 			if (s == SQLITE_ROW) {
-				char *tmpMsg = NULL;
+				char *tmpMsg = NULL, respawnStr[16];
 				// blank out time if course is secret
 				if (!SC_IsTimeSecret( fullCourseName ) || !Q_stricmp(ent->client->pers.userName, (char*)sqlite3_column_text(stmt, 0))) {
 					TimeToString(sqlite3_column_int(stmt, 1), timeStr, sizeof(timeStr));
@@ -6702,7 +6783,10 @@ void Cmd_DFTop10_f(gentity_t *ent) {
 					Q_strncpyz(timeStr, "SECRET", sizeof(timeStr));
 					topspeed = 0;
 					average = 0;
+					Q_strncpyz(respawnStr, "-", sizeof(respawnStr));
 				}
+				if (!SC_IsTimeSecret(fullCourseName) || !Q_stricmp(ent->client->pers.userName, (char*)sqlite3_column_text(stmt, 0)))
+					Com_sprintf(respawnStr, sizeof(respawnStr), "%i", sqlite3_column_int(stmt, 5));
 				
 				getDateTime(sqlite3_column_int(stmt, 4), dateStr, sizeof(dateStr));
 				if (rawtime - sqlite3_column_int(stmt, 4) < 60*60*24) { //Today
@@ -6714,7 +6798,7 @@ void Cmd_DFTop10_f(gentity_t *ent) {
 				//if (sqlite3_column_int(stmt, 5) == 1) //temp, make flagged runs red until we can figure out how to handle them
 					//tmpMsg = va("^5%2i^3: ^3%-18s ^1%-12s ^3%-11i ^3%-12i %s\n", row+start, sqlite3_column_text(stmt, 0), timeStr, sqlite3_column_int(stmt, 2), sqlite3_column_int(stmt, 3), dateStrColored);
 				//else
-					tmpMsg = va("^5%2i^3: ^3%-18s ^3%-12s ^3%-11i ^3%-12i %s\n", row + start, sqlite3_column_text(stmt, 0), timeStr, topspeed, average, dateStrColored);
+					tmpMsg = va("^5%2i^3: ^3%-18s ^3%-12s ^3%-11i ^3%-12i ^3%-4s %s\n", row + start, sqlite3_column_text(stmt, 0), timeStr, topspeed, average, respawnStr, dateStrColored);
 				if (strlen(msg) + strlen(tmpMsg) >= sizeof( msg)) {
 					trap->SendServerCommand( ent-g_entities, va("print \"%s\"", msg));
 					msg[0] = '\0';
@@ -7515,6 +7599,29 @@ static void SC_EnsureLocalSecretCourseColumn(sqlite3 *db, const char *column, co
 		trap->Print("ERROR: Could not add Secret Course lifecycle column %s.\n", column);
 }
 
+/* Inspection returns 0 absent, 1 present, -1 on SQLite error. */
+static int G_HasRespawnCountColumn(sqlite3 *db)
+{
+	sqlite3_stmt *stmt = NULL;
+	int result, found = 0;
+	result = sqlite3_prepare_v2(db, "PRAGMA table_info(LocalRun)", -1, &stmt, NULL);
+	if (result != SQLITE_OK) return -1;
+	while ((result = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const char *name = (const char *)sqlite3_column_text(stmt, 1);
+		if (name && sqlite3_stricmp(name, "respawn_count") == 0) found = 1;
+	}
+	sqlite3_finalize(stmt);
+	return result == SQLITE_DONE ? found : -1;
+}
+
+static int G_MigrateRespawnCount(sqlite3 *db)
+{
+	int found = G_HasRespawnCountColumn(db);
+	if (found < 0) return sqlite3_errcode(db);
+	if (found) return SQLITE_OK;
+	return sqlite3_exec(db, "ALTER TABLE LocalRun ADD COLUMN respawn_count INTEGER NOT NULL DEFAULT 0", NULL, NULL, NULL);
+}
+
 void InitGameAccountStuff( void ) { //Called every mapload , move the create table stuff to something that gets called every srvr start.. eh?
 	sqlite3 * db;
     char * sql;
@@ -7553,7 +7660,7 @@ void InitGameAccountStuff( void ) { //Called every mapload , move the create tab
 
 #if 1//NEWRACERANKING
 	sql = "CREATE TABLE IF NOT EXISTS LocalRun(id INTEGER PRIMARY KEY, username VARCHAR(16), coursename VARCHAR(40), duration_ms UNSIGNED INTEGER, topspeed UNSIGNED SMALLINT, "
-		"average UNSIGNED SMALLINT, style UNSIGNED TINYINT, season UNSIGNED TINYINT, end_time UNSIGNED INTEGER, rank UNSIGNED SMALLINT, entries UNSIGNED SMALLINT, season_rank UNSIGNED SMALLINT, season_entries UNSIGNED SMALLINT, last_update UNSIGNED INTEGER, invalid UNSIGNED TINYINT)";
+		"average UNSIGNED SMALLINT, style UNSIGNED TINYINT, season UNSIGNED TINYINT, end_time UNSIGNED INTEGER, rank UNSIGNED SMALLINT, entries UNSIGNED SMALLINT, season_rank UNSIGNED SMALLINT, season_entries UNSIGNED SMALLINT, last_update UNSIGNED INTEGER, invalid UNSIGNED TINYINT, respawn_count INTEGER NOT NULL DEFAULT 0)";
 #else
 	sql = "CREATE TABLE IF NOT EXISTS LocalRun(id INTEGER PRIMARY KEY, username VARCHAR(16), coursename VARCHAR(40), duration_ms UNSIGNED INTEGER, topspeed UNSIGNED SMALLINT, "
 		"average UNSIGNED SMALLINT, style UNSIGNED TINYINT, end_time UNSIGNED INTEGER)";
@@ -7563,6 +7670,16 @@ void InitGameAccountStuff( void ) { //Called every mapload , move the create tab
 	if (s != SQLITE_DONE)
 		G_ErrorPrint("ERROR: SQL Create Failed (InitGameAccountStuff 2)", s);
 	CALL_SQLITE (finalize(stmt));
+
+	s = G_MigrateRespawnCount(db);
+	if (s != SQLITE_OK)
+		G_ErrorPrint("ERROR: SQL Flying Respawn Migration Failed", s);
+	/* Mismatch diagnostics are audit data, never candidates for PB/rank queries. */
+	sql = "CREATE TABLE IF NOT EXISTS LocalRunInvalid(id INTEGER PRIMARY KEY, username VARCHAR(16), coursename VARCHAR(40), duration_ms INTEGER NOT NULL, topspeed INTEGER, average INTEGER, style INTEGER, season INTEGER, end_time INTEGER NOT NULL, invalid INTEGER NOT NULL DEFAULT 1, respawn_count INTEGER NOT NULL DEFAULT 0)";
+	CALL_SQLITE(prepare_v2(db, sql, -1, &stmt, NULL));
+	if (sqlite3_step(stmt) != SQLITE_DONE)
+		G_ErrorPrint("ERROR: SQL Create Failed (LocalRunInvalid)", sqlite3_errcode(db));
+	CALL_SQLITE(finalize(stmt));
 
 	sql = "CREATE TABLE IF NOT EXISTS LocalDuel(id INTEGER PRIMARY KEY, winner VARCHAR(16), loser VARCHAR(16), duration UNSIGNED SMALLINT, "
 		"type UNSIGNED TINYINT, winner_hp UNSIGNED TINYINT, winner_shield UNSIGNED TINYINT, end_time UNSIGNED INTEGER, winner_elo DECIMAL(6,2), loser_elo DECIMAL(6,2), odds DECIMAL(9,2))";
