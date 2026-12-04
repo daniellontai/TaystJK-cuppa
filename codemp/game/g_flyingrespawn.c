@@ -85,6 +85,14 @@ void G_FlyingRespawn_FreeClient(flyingRespawnState_t *state)
 	FR_ClearCapture(&state->automaticCheckpoint);
 }
 
+/* Free rolling history buffers while preserving frozen captures (no-op during active replay). */
+void G_FlyingRespawn_ReleaseHistory(flyingRespawnState_t *state)
+{
+	if (!state || state->replay.active || (!state->historyCapacity && !state->historyNoclip)) return;
+	FR_FreeHistory(state);
+	state->historyNoclip = qfalse;
+}
+
 /* Size and allocate rolling history rings to cover rewindMs, mapRewindMs, and test mode. */
 static qboolean FR_Configure(flyingRespawnState_t *state, int rewindMs, int releaseOffsetMs, int testMode, int mapRewindMs)
 {

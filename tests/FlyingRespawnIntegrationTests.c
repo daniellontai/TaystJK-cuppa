@@ -55,6 +55,7 @@ static void Userinfo(int client, char *buffer, int size) { (void)client; Q_strnc
 static void Serverinfo(char *buffer, int size) { Q_strncpyz(buffer, "\\mapname\\testmap", size); }
 static qboolean InPVS(const vec3_t a, const vec3_t b) { (void)a; (void)b; return qtrue; }
 static void LinkEntity(sharedEntity_t *entity) { (void)entity; }
+static void SnapVec(float *v) { v[0] = (float)(int)v[0]; v[1] = (float)(int)v[1]; v[2] = (float)(int)v[2]; }
 static void Noop(void) {}
 static void UpdateCvar(vmCvar_t *cvar) { (void)cvar; }
 static void SetCvar(const char *name, const char *value) { (void)name; (void)value; }
@@ -103,6 +104,7 @@ static gentity_t *Player(void)
     imports.InPVS = InPVS;
     imports.LinkEntity = LinkEntity;
     imports.UnlinkEntity = LinkEntity;
+    imports.SnapVector = SnapVec;
     imports.Trace = EmptyTrace;
     imports.PointContents = EmptyContents;
     imports.EntitiesInBox = EmptyEntities;
@@ -3267,12 +3269,85 @@ static void VanillaFollowMaskFallback(void)
     g_flyingRespawnRewindMs.integer = oldRewind;
 }
 
+static void RaceModeHistoryGate(void)
+{
+    static animation_t dummyAnims[MAX_TOTALANIMATIONS];
+    animation_t *oldAnims = bgAllAnims[0].anims;
+    gentity_t *player = Player(), *startTrigger = &g_entities[MAX_CLIENTS];
+    flyingRespawnState_t *state = &player->client->pers.flyingRespawn;
+    int oldRaceMode = g_raceMode.integer;
+    bgAllAnims[0].anims = dummyAnims;
+
+    /* Outside racemode, live commands and start triggers must not allocate or record rolling history. */
+    g_raceMode.integer = 2;
+    player->client->sess.raceMode = qfalse;
+    player->client->ps.stats[STAT_RACEMODE] = qfalse;
+    player->client->ps.stats[STAT_HEALTH] = 100;
+    player->client->ps.commandTime = 950;
+    LiveStep(1000);
+    LiveStep(1050);
+    CHECK(state->historyCapacity == 0);
+    CHECK(state->executionCommands == NULL && state->movementStates == NULL);
+    CHECK(state->stateCount == 0 && state->executionCount == 0);
+
+    memset(startTrigger, 0, sizeof(*startTrigger));
+    startTrigger->inuse = qtrue;
+    startTrigger->s.number = MAX_CLIENTS;
+    startTrigger->classname = "df_trigger_start";
+    startTrigger->wait = 1;
+    level.time = 1100;
+    TimerStart(startTrigger, player, NULL);
+    CHECK(state->historyCapacity == 0);
+    CHECK(state->executionCommands == NULL && state->movementStates == NULL);
+
+    /* Entering racemode lazily allocates and records rolling history; /savepos captures a valid bookmark. */
+    player->client->sess.raceMode = qtrue;
+    player->client->ps.stats[STAT_RACEMODE] = qtrue;
+    LiveStep(1200);
+    LiveStep(1250);
+    CHECK(state->historyCapacity > 0);
+    CHECK(state->executionCommands != NULL && state->movementStates != NULL);
+    CHECK(state->stateCount > 0 && state->executionCount > 0);
+    level.time = 1250;
+    RunCommand("savepos");
+    CHECK(state->manualSave.valid);
+
+    /* Leaving racemode releases rolling history buffers while preserving manualSave and stops recording. */
+    player->client->sess.raceMode = qfalse;
+    player->client->ps.stats[STAT_RACEMODE] = qfalse;
+    LiveStep(1300);
+    LiveStep(1350);
+    CHECK(state->historyCapacity == 0);
+    CHECK(state->executionCommands == NULL && state->movementStates == NULL);
+    CHECK(state->stateCount == 0 && state->executionCount == 0);
+    CHECK(state->manualSave.valid);
+
+    /* Re-entering racemode allocates fresh history with no stale pre-FFA entries. */
+    player->client->sess.raceMode = qtrue;
+    player->client->ps.stats[STAT_RACEMODE] = qtrue;
+    LiveStep(1400);
+    CHECK(state->historyCapacity > 0);
+    CHECK(state->stateCount == 1);
+    CHECK(state->movementStates[state->stateHead].serverTime == 1400);
+
+    /* Switching to spectator while raceMode is still set also releases rolling history without dropping manualSave. */
+    player->client->sess.sessionTeam = TEAM_SPECTATOR;
+    LiveStep(1450);
+    CHECK(state->historyCapacity == 0);
+    CHECK(state->executionCommands == NULL && state->movementStates == NULL);
+    CHECK(state->manualSave.valid);
+
+    G_FlyingRespawn_FreeClient(state);
+    g_raceMode.integer = oldRaceMode;
+    bgAllAnims[0].anims = oldAnims;
+}
+
 typedef struct { const char *name; void (*run)(void); int finish; } IntegrationCase;
 #define CASE(name, finish) { #name, name, finish }
 static const IntegrationCase cases[] = {
     CASE(SavedAmmoRestoration, 0), CASE(CheckpointAmmoRestoration, 0),
     CASE(EarlyCheckpointAfterTimerStart, 0), CASE(RestrictHasteAndPowerupRestoration, 0),
-    CASE(VanillaFollowMaskFallback, 0),
+    CASE(VanillaFollowMaskFallback, 0), CASE(RaceModeHistoryGate, 0),
     CASE(RespawnSchemaHistorical, 0), CASE(RespawnSchemaExisting, 0), CASE(RespawnSchemaError, 0),
     CASE(SynchronousReceiptsCoalesce, 0), CASE(ManualSkipDeadlines, 0), CASE(ReplayRejectedBeginAndConfiguration, 0), CASE(ManualReleaseTimer, 0), CASE(PracticeBookmarkTransaction, 0), CASE(ManualReleaseHistory, 0),
     CASE(SavePointReplacementAtomic, 0), CASE(SavePointDefinitionNoclip, 0), CASE(ManualLiveClockQueue, 0), CASE(ManualTimerEntryAlignment, 0), CASE(ManualSetupMomentum, 0), CASE(ManualSetupSameTickBoundary, 0), CASE(NoclipImmediateBookmark, 0), CASE(SetupSameTickExecution, 0), CASE(SetupPreservesOwnersAndWindow, 0), CASE(LaunchRejectedDuringReplay, 0), CASE(SetupTestReplayWaitsForEndpoint, 0), CASE(NoclipCancelsReplayWithoutGo, 0), CASE(NoclipCancellationView, 0), CASE(NoclipSpaceMomentum, 0), CASE(NoclipCancelThenExitBoundary, 0), CASE(SavepointFeedback, 0), CASE(SavedRankedRunCompletesInPractice, 0), CASE(LaunchSaveClock, 0), CASE(SavePointReplayPreservesBookmark, 0),

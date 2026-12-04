@@ -1440,6 +1440,7 @@ static void FlyingRespawnTimerStart(gentity_t *player, qboolean beforeMovement)
 {
 	int i, mapRewindMs = 0;
 	flyingRespawnMovement_t movement;
+	if (!player->client->sess.raceMode) return;
 	// scan enabled checkpoints so history retention covers the largest mapper rewind override
 	for (i = MAX_CLIENTS; i < level.num_entities; ++i) {
 		gentity_t *checkpoint = &g_entities[i];
@@ -1957,7 +1958,7 @@ static void FlyingRespawnCheckpointTouch(gentity_t *trigger, gentity_t *player, 
 {
 	flyingRespawnMovement_t movement;
 	flyingRespawnCheckpointConfig_t config = trigger->flyingRespawnCheckpoint;
-	if (!player->client->pers.stats.startTime) return;
+	if (!player->client->pers.stats.startTime || !player->client->sess.raceMode) return;
 	if (disabled) config.disabled = qtrue;
 	G_FlyingRespawn_CaptureMovement(player, &movement);
 	G_FlyingRespawn_CaptureCheckpointOnTouch(&player->client->pers.flyingRespawn, level.time,

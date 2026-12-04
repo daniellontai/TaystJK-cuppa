@@ -122,6 +122,8 @@ typedef struct {
 void G_FlyingRespawn_InitClient(flyingRespawnState_t *state);
 /* Lifecycle disposal includes frozen owners. Configuration frees only rolling history. */
 void G_FlyingRespawn_FreeClient(flyingRespawnState_t *state);
+/* Release rolling history buffers (keeping frozen captures) when idle outside racemode or spectating. */
+void G_FlyingRespawn_ReleaseHistory(flyingRespawnState_t *state);
 /* Allocate or update rolling history buffers for the given rewind/release/test settings. */
 qboolean G_FlyingRespawn_Configure(flyingRespawnState_t *state, int rewindMs, int releaseOffsetMs, int testMode);
 /* Optional malformed values inherit; a negative mapper release clamps to zero. */

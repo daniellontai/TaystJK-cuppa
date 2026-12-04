@@ -5941,12 +5941,13 @@ void G_CheckClientTimeouts ( gentity_t *ent )
 
 
 /* These hooks see only real player commands; substituted replay commands never re-enter history. */
-/* True for connected, non-NPC, non-spectator human clients eligible for flying respawn hooks. */
+/* True for connected, non-NPC, non-spectator human racers eligible for flying respawn history/hooks. */
 static qboolean FlyingRespawnPlayer(const gentity_t *ent)
 {
 	return ent->client && ent->s.number < MAX_CLIENTS && ent->s.eType != ET_NPC &&
 		ent->client->pers.connected == CON_CONNECTED &&
-		ent->client->sess.sessionTeam != TEAM_SPECTATOR;
+		ent->client->sess.sessionTeam != TEAM_SPECTATOR &&
+		ent->client->sess.raceMode;
 }
 
 /* Snapshot both playerState_t and server-only gclient_t movement/jetpack/haste fields. */
@@ -6121,7 +6122,12 @@ qboolean G_FlyingRespawn_HandleTestReplay(gentity_t *ent, int durationMs)
 static void FlyingRespawnLiveInput(gentity_t *ent)
 {
 	flyingRespawnState_t *state;
-	if (!FlyingRespawnPlayer(ent)) return;
+	if (!FlyingRespawnPlayer(ent)) {
+		// outside racemode or spectating — reclaim rolling ring memory once no replay owns it
+		if (ent->client && ent->s.number < MAX_CLIENTS && ent->s.eType != ET_NPC)
+			G_FlyingRespawn_ReleaseHistory(&ent->client->pers.flyingRespawn);
+		return;
+	}
 	state = &ent->client->pers.flyingRespawn;
 	if (state->replay.active) {
 		// replay owns movement: stash live input for view rebase/GO and substitute authoritative replay frameCmd
@@ -6204,6 +6210,8 @@ static void FlyingRespawnCancelActiveReplay(gentity_t *ent)
 	ent->client->ps.eFlags &= ~EF_FLYING_RESPAWN;
 	if (ent->client->noclip) state->historyNoclip = qtrue;
 	SavePointSyncOccupancy(ent);
+	// if cancellation was caused by leaving racemode or spectating, release rolling history immediately
+	if (!FlyingRespawnPlayer(ent)) G_FlyingRespawn_ReleaseHistory(state);
 }
 
 /* Execute all recorded replay commands whose rebased timestamps are due at level.time. */
